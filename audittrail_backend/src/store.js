@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MongoClient } from 'mongodb';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dataFile = process.env.DEMO_DB_FILE || path.join(here, '..', 'data', 'demo.json');
@@ -24,8 +25,32 @@ function seed() {
     checks, scans:[], findings:accounts.filter(a=>a.configurations.publicStorage||!a.configurations.auditLogging).map((a,i)=>({id:`FND-${String(i+1).padStart(4,'0')}`,tenantId:a.tenantId,accountId:a.id,checkId:a.configurations.publicStorage?'CHK-001':'CHK-003',severity:a.configurations.publicStorage?'high':'medium',status:'open',assigneeId:'USR-0001',firstSeen:stamp(12),lastSeen:stamp(1),history:[]})), evidence:[], auditLog:[], notifications:[], counters:{scan:0,report:0} };
 }
 let state;
-export function load(){ if(state)return state; try { state=JSON.parse(fs.readFileSync(dataFile,'utf8')); } catch { state=seed(); save(); } return state; }
-export function save(){ fs.mkdirSync(path.dirname(dataFile),{recursive:true}); const tmp=`${dataFile}.tmp`; fs.writeFileSync(tmp,JSON.stringify(state,null,2)); fs.renameSync(tmp,dataFile); }
+let client;
+let collection;
+let dirty = false;
+let flushPromise;
+export async function initializeStore(){
+  if (state) return;
+  if (process.env.MONGODB_URI) {
+    client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+    await client.connect();
+    const database = client.db(process.env.MONGODB_DB_NAME || 'audittrail_demo');
+    collection = database.collection(process.env.MONGODB_COLLECTION || 'workspace_state');
+    const saved = await collection.findOne({ _id: 'demo-workspace' });
+    state = saved?.state || seed();
+    if (!saved) { await collection.insertOne({ _id: 'demo-workspace', state, updatedAt: new Date() }); }
+    return;
+  }
+  try { state=JSON.parse(fs.readFileSync(dataFile,'utf8')); } catch { state=seed(); persistFile(); }
+}
+export function load(){ if(!state) throw new Error('Demo store has not been initialized.'); return state; }
+function persistFile(){ fs.mkdirSync(path.dirname(dataFile),{recursive:true}); const tmp=`${dataFile}.tmp`; fs.writeFileSync(tmp,JSON.stringify(state,null,2)); fs.renameSync(tmp,dataFile); }
+export function save(){ dirty = true; if (!collection) { persistFile(); dirty = false; } }
+export async function flushStore(){
+  if (!collection || !dirty) return;
+  if (!flushPromise) flushPromise = collection.replaceOne({ _id: 'demo-workspace' }, { _id: 'demo-workspace', state, updatedAt: new Date() }, { upsert: true }).then(() => { dirty = false; }).finally(() => { flushPromise = undefined; });
+  await flushPromise;
+}
 export function reset(){ state=seed(); save(); return state; }
 export const now=()=>new Date().toISOString();
 export const dateDays=stamp;

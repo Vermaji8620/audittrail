@@ -12,6 +12,8 @@ npm start
 
 The API listens on `PORT` (default `4000`). The first start creates `data/demo.json`; set `DEMO_DB_FILE` to choose another path. Demo sign-in: `reviewer@audittrail.demo` / `Trail-2026!`.
 
+To use MongoDB, set `MONGODB_URI`, `MONGODB_DB_NAME` and optionally `MONGODB_COLLECTION` in `.env`. The MongoDB URI is server-only. Local, Vercel Preview and Vercel Production can use the same URI and database name as requested; all three environments will then read and write the same demo workspace.
+
 Send `x-demo-user: USR-0001` and optionally `x-organization-id: ORG-1042` to scoped routes. This demo identity mechanism is for the isolated demonstration only, not production authentication.
 
 ## Routes implemented
@@ -20,4 +22,4 @@ Send `x-demo-user: USR-0001` and optionally `x-organization-id: ORG-1042` to sco
 
 ## Vercel
 
-Import this directory as the project root. `vercel.json` routes requests to the Express entry point. Set `PORT` only if needed by local tooling. Vercel functions have ephemeral filesystems, so `data/demo.json` persistence is suitable for local review only; before a shared deployed demo, replace the file store with a persistent database such as Postgres and configure its URL as a secret environment variable.
+Import this directory as the project root. `vercel.json` routes requests to the exported Express app. Set `MONGODB_URI`, `MONGODB_DB_NAME` and `MONGODB_COLLECTION` in both Preview and Production project environments. Set the same values in local `.env` to share one database. `PORT` is only needed locally; Vercel supplies its own function runtime.

@@ -1,8 +1,29 @@
 import express from 'express';
 import cors from 'cors';
-import { load, save, reset, now, dateDays } from './store.js';
+import { load, save, reset, now, initializeStore, flushStore } from './store.js';
+import { fileURLToPath } from 'node:url';
 
-const app = express(); app.disable('x-powered-by'); app.use(cors({ origin: true, credentials: true })); app.use(express.json({ limit: '1mb' }));
+const configuredOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000')
+  .split(',').map(origin => origin.trim()).filter(Boolean);
+const app = express(); app.disable('x-powered-by');
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || configuredOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error(`Origin is not allowed by CORS: ${origin}`));
+  },
+  methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'X-Demo-User', 'X-Organization-Id'],
+  credentials: false,
+}));
+app.use(express.json({ limit: '1mb' }));
+app.use(async (_req, res, next) => {
+  try {
+    await initializeStore();
+    const send = res.send.bind(res);
+    res.send = (...args) => flushStore().then(() => send(...args)).catch(next);
+    next();
+  } catch (error) { next(error); }
+});
 const db = () => load();
 const err = (res, status, code, message) => res.status(status).json({ status, code, message });
 function context(req, res, next) { const s = db(); const user = s.users.find(u => u.id === (req.header('x-demo-user') || 'USR-0001')); const tenantId = req.header('x-organization-id') || user?.memberships[0]?.tenantId; const membership = user?.memberships.find(m => m.tenantId === tenantId); if (!user || !membership) return err(res, 401, 'unauthenticated', 'Choose a valid demo user and organization.'); req.ctx = { user, tenantId, role: membership.role }; next(); }
@@ -29,4 +50,8 @@ app.post('/v1/evidence', (q, r) => { if (['auditor', 'viewer'].includes(q.ctx.ro
 app.get('/v1/dashboard', (q, r) => { const s = db(), findings = scoped(q, s.findings), scans = scoped(q, s.scans); const failed = findings.filter(f => f.status !== 'resolved').length; r.json(item({ score: Math.round((1 - failed / Math.max(1, s.checks.length)) * 100), checks: { passed: s.checks.length - failed, failed, pending: 0, excluded: 0, total: s.checks.length }, findings, scans })); });
 app.post('/v1/workspace/reset', (q, r) => { if (q.ctx.role !== 'owner') return err(r, 403, 'forbidden', 'Owner role required.'); reset(); r.json(item({ ok: true, resetAt: now() })); });
 app.use((e, _q, r, _n) => { console.error(e); err(r, 500, 'internal_error', 'Unexpected server error.'); });
-const port = Number(process.env.PORT || 4000); app.listen(port, () => console.log(`AuditTrail demo API listening on ${port}`));
+export default app;
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = Number(process.env.PORT || 4000);
+  app.listen(port, () => console.log(`AuditTrail demo API listening on ${port}`));
+}

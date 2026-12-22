@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --env-file=.env --watch src/server.js",
     "start": "node --env-file=.env src/server.js",
+    "build": "node --check src/server.js && node --check src/store.js",
     "check": "node --check src/server.js && node --check src/standalone.js && node --check src/store.js"
   },
   "engines": {
@@ -13,6 +14,7 @@
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "mongodb": "^6.15.0"
   }
 }
