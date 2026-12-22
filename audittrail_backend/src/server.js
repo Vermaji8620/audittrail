@@ -20,7 +20,8 @@ const readOnly=new Set(['auditor','viewer']);
 
 async function context(req,res,next){
   try{
-    const userId=req.header('x-demo-user')||'USR-0001';
+    const userId=req.header('x-demo-user');
+    if(!userId)return err(res,401,'unauthenticated','Sign in to continue.');
     const user=await findOne('users',{id:userId});
     const tenantId=req.header('x-organization-id')||user?.memberships?.[0]?.tenantId;
     const membership=user?.memberships?.find(m=>m.tenantId===tenantId);
@@ -35,7 +36,7 @@ const mayWrite=(req,res)=>{if(readOnly.has(req.ctx.role)){err(res,403,'forbidden
 
 app.get('/health',(_q,r)=>r.json({status:'ok',service:'AuditTrail demo API',mode:'simulated'}));
 app.get('/v1/catalog',(_q,r)=>r.json(item({version:CATALOG_VERSION,frameworks:FRAMEWORKS,controls:CONTROLS,checks:CHECKS})));
-app.get('/v1/auth/quick-access',async(_q,r)=>{const users=await findMany('users');r.json(item(users.map(u=>({role:u.memberships?.[0]?.role,name:u.name,email:u.email,title:u.title}))));});
+app.get('/v1/auth/quick-access',async(_q,r)=>{const users=await findMany('users',{status:'active'});r.json(item(users.filter(u=>u.memberships?.length).map(u=>({role:u.memberships[0].role,name:u.name,email:u.email,title:u.title}))));});
 app.post('/v1/auth/sessions',async(q,r)=>{
   const email=String(q.body.email||'').trim().toLowerCase();
   const user=await findOne('users',{email});
@@ -46,10 +47,11 @@ app.post('/v1/auth/sessions',async(q,r)=>{
   const time=now();
   r.json(item({session:{userId:user.id,tenantId:membership.tenantId,issuedAt:time,lastActivityAt:time},role:membership.role,needsOnboarding:false}));
 });
+app.delete('/v1/auth/sessions/current',(_q,r)=>r.json(item({ok:true})));
 app.use('/v1',context);
 
 app.get('/v1/me',async(q,r)=>{
-  const user=q.ctx.user;
+  const {password,...user}=q.ctx.user;
   const orgIds=user.memberships.map(m=>m.tenantId);
   const tenants=await findMany('organizations',{id:{$in:orgIds}});
   r.json(item({user,tenants,role:q.ctx.role,memberRole:q.ctx.role}));

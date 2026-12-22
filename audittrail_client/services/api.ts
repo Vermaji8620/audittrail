@@ -5,7 +5,7 @@ import type {
   RemediationFormat, RiskException, Role, ScanRun, Session, Tenant, TenantSettings, ThemePref, User,
 } from "@/types";
 import { commit, getDb, nextId, resetWorkspace, restoreDefaultRecords } from "./db";
-import { HttpError, item, list, request } from "./http";
+import { HttpError, httpRequest, item, list, request } from "./http";
 import { isExpired, readSession, sessionRole, writeSession } from "./session";
 import { can, canOn, ROLE_LABEL, type Action } from "@/lib/permissions";
 import * as E from "@/lib/engine";
@@ -48,34 +48,17 @@ export function passwordRules(pw: string) {
 // ---------------------------------------------------------------- auth
 export const authApi = {
   /** POST /v1/auth/sessions */
-  signIn: (email: string, password: string) => request("POST", "/v1/auth/sessions", () => {
-    const db = getDb();
-    const u = db.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase());
-    if (!u || u.password !== password) throw new HttpError(401, "invalid_credentials", "Email or password is incorrect.");
-    if (u.status === "deactivated") throw new HttpError(403, "deactivated", "This account has been deactivated. Contact your workspace owner.");
-    if (u.status === "invited") throw new HttpError(403, "invited", "Finish creating your account from the invitation first.");
-    if (!u.emailVerified) throw new HttpError(403, "unverified", "Verify your email address to continue.");
-    if (!u.memberships.length) {
-      const s: Session = { userId: u.id, tenantId: "", issuedAt: now(), lastActivityAt: now() };
-      writeSession(s);
-      return item({ session: s, needsOnboarding: true, role: undefined as Role | undefined });
-    }
-    const m = u.memberships[0];
-    const s: Session = { userId: u.id, tenantId: m.tenantId, issuedAt: now(), lastActivityAt: now() };
-    writeSession(s);
-    commit((d) => { d.users.find((x) => x.id === u.id)!.lastActiveAt = now(); }, { tenantId: m.tenantId, actorId: u.id, action: "user.signed_in", entity: u.id, summary: `${u.name} signed in.` });
-    return item({ session: s, needsOnboarding: false, role: m.role as Role | undefined });
-  }),
+  signIn: async (email: string, password: string) => {
+    const result = await httpRequest<ReturnType<typeof item<{ session: Session; needsOnboarding: boolean; role?: Role }>>>("POST", "/v1/auth/sessions", { email, password });
+    writeSession(result.data.session);
+    return result;
+  },
   /** DELETE /v1/auth/sessions/current */
-  signOut: () => request("DELETE", "/v1/auth/sessions/current", () => {
-    const s = readSession();
-    if (s?.tenantId) {
-      const u = getDb().users.find((x) => x.id === s.userId);
-      if (u) commit(() => undefined, { tenantId: s.tenantId, actorId: u.id, action: "user.signed_out", entity: u.id, summary: `${u.name} signed out.` });
-    }
+  signOut: async () => {
+    await httpRequest("DELETE", "/v1/auth/sessions/current");
     writeSession(null);
     return item({ ok: true });
-  }),
+  },
   /** POST /v1/auth/users */
   signUp: (input: { name: string; email: string; password: string }) => request("POST", "/v1/auth/users", () => {
     const db = getDb();
@@ -150,25 +133,13 @@ export const authApi = {
       u.memberships[0] ? { tenantId: u.memberships[0].tenantId, actorId: u.id, action: "user.password_reset", entity: u.id, summary: `${u.name} reset their password.` } : undefined);
     return item({ ok: true });
   }),
-  quickAccounts: () => request("GET", "/v1/auth/quick-access", () => {
-    const db = getDb();
-    const roles: Role[] = ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "auditor", "viewer"];
-    const t1 = db.tenants[0]?.id;
-    return item(roles.map((role) => {
-      const u = db.users.find((x) => x.status === "active" && x.memberships.some((m) => m.tenantId === t1 && m.role === role) && x.password === DEFAULT_PASSWORD);
-      return u ? { role, name: u.name, email: u.email, title: u.title } : null;
-    }).filter(Boolean) as { role: Role; name: string; email: string; title: string }[]);
-  }),
+  quickAccounts: () => httpRequest<ReturnType<typeof item<{ role: Role; name: string; email: string; title: string }[]>>>("GET", "/v1/auth/quick-access"),
 };
 
 // ---------------------------------------------------------------- me / tenants
 export const meApi = {
   /** GET /v1/me */
-  get: () => request("GET", "/v1/me", () => {
-    const c = ctx();
-    const tenants = c.db.tenants.filter((t) => c.user.memberships.some((m) => m.tenantId === t.id));
-    return item({ user: c.user, tenants, role: c.role, memberRole: c.user.memberships.find((m) => m.tenantId === c.tenantId)!.role });
-  }),
+  get: () => httpRequest<ReturnType<typeof item<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role }>>>("GET", "/v1/me"),
   /** PATCH /v1/me */
   update: (patch: { name?: string; title?: string; theme?: ThemePref; reduceMotion?: boolean }) => request("PATCH", "/v1/me", () => {
     const c = ctx();
@@ -191,12 +162,12 @@ export const meApi = {
     return item({ ok: true });
   }),
   /** POST /v1/me/tenant */
-  switchTenant: (tenantId: string) => request("POST", "/v1/me/tenant", () => {
-    const c = ctx();
-    if (!c.user.memberships.some((m) => m.tenantId === tenantId)) throw new HttpError(403, "forbidden", "You aren't a member of that organization.");
-    writeSession({ ...c.session, tenantId, viewAsRole: undefined, lastActivityAt: now() });
-    return item({ tenantId });
-  }),
+  switchTenant: async (tenantId: string) => {
+    const result = await httpRequest<ReturnType<typeof item<{ tenantId: string }>>>("POST", "/v1/me/tenant", { tenantId });
+    const session = readSession();
+    if (session) writeSession({ ...session, tenantId: result.data.tenantId, viewAsRole: undefined, lastActivityAt: now() });
+    return result;
+  },
   /** POST /v1/me/view-as (owner preview only; the backend would scope a preview token) */
   viewAs: (role: Role | null) => request("POST", "/v1/me/view-as", () => {
     const c = ctx();
