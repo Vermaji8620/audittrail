@@ -16,7 +16,7 @@ export async function connectRepositories() {
   if(opening) return opening;
   opening=(async()=>{
     if(!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required.');
-    client=new MongoClient(process.env.MONGODB_URI,{serverSelectionTimeoutMS:10000});
+    client=new MongoClient(process.env.MONGODB_URI,{serverSelectionTimeoutMS:10000,ignoreUndefined:true});
     await client.connect();
     database=client.db(process.env.MONGODB_DB_NAME||'audittrail_dev');
   })();

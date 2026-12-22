@@ -10,7 +10,7 @@ if (process.argv.includes('--dry-run')) {
   console.log(`Dry run only: ${rows.length} records; no database connection made.`);
 } else {
   if (!process.env.MONGODB_URI) throw new Error('Set MONGODB_URI in .env before running the seed script.');
-  const client = new MongoClient(process.env.MONGODB_URI);
+  const client = new MongoClient(process.env.MONGODB_URI,{ignoreUndefined:true});
   await client.connect();
   try {
     const db = client.db(process.env.MONGODB_DB_NAME || 'audittrail_dev');

@@ -1,5 +1,10 @@
 // MongoDB collection contracts. Provisioning is explicit via `npm run db:schema`.
-const object = (required, properties) => ({ bsonType: 'object', required, additionalProperties: true, properties });
+const object = (required, properties) => ({
+  bsonType: 'object',
+  ...(required.length ? { required } : {}),
+  additionalProperties: true,
+  properties,
+});
 const string = { bsonType: 'string' };
 const strings = { bsonType: 'array', items: string };
 const idProps = { id: string };
