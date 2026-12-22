@@ -1,0 +1,45 @@
+@import "./tokens.css";
+
+html, body { background: rgb(var(--canvas)); color: rgb(var(--ink-900)); }
+body { font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+.tnum { font-variant-numeric: tabular-nums; }
+.ic { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.ic .d { fill: currentColor; fill-opacity: var(--duo); stroke: none; }
+:focus-visible { outline: 2px solid rgb(var(--brand-500)); outline-offset: 2px; border-radius: 6px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+.scroll-x { position: relative; overflow-x: auto; }
+/* grid and flex children may shrink below their content width (prevents sideways page scroll) */
+.grid > * { min-width: 0; }
+
+/* ambient loops (hero + background only) */
+@keyframes at-drift { from { transform: translateX(-30px); } to { transform: translateX(30px); } }
+@keyframes at-tw { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+@keyframes at-sweep { to { transform: rotate(360deg); } }
+@keyframes at-flow { to { stroke-dashoffset: -48; } }
+@keyframes at-draw { from { stroke-dashoffset: 80; } }
+@keyframes at-fade { from { opacity: 0; } }
+.at-drift { animation: at-drift 18s ease-in-out infinite alternate; }
+.at-tw { animation: at-tw 3.2s ease-in-out infinite; }
+.at-blink { animation: at-tw 1.6s steps(2) infinite; }
+.at-sweep { transform-box: view-box; animation: at-sweep 6s linear infinite; }
+.at-flow { animation: at-flow 3s linear infinite; }
+.at-draw { stroke-dasharray: 80; animation: at-draw 1.4s cubic-bezier(.22,1,.36,1) both; }
+.at-drawfade { animation: at-fade .5s .9s cubic-bezier(.22,1,.36,1) both; }
+@keyframes at-shimmer { 0% { background-position: -200px 0; } 100% { background-position: 200px 0; } }
+.skeleton { background: linear-gradient(90deg, rgb(var(--line)) 0, rgb(var(--canvas)) 50%, rgb(var(--line)) 100%); background-size: 400px 100%; animation: at-shimmer 1.2s linear infinite; border-radius: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
+}
+.reduce-motion *, .reduce-motion *::before, .reduce-motion *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+
+@media print {
+  .no-print { display: none !important; }
+  body { background: #fff; }
+  .print-area { box-shadow: none !important; border: 0 !important; }
+}
+
+.hero-sky-dark { display: none; }
+.dark .hero-sky-dark { display: inline; }
+.dark .hero-sky-light { display: none; }
+@media print { .hero-sky-dark { display: none !important; } .hero-sky-light { display: inline !important; } }
