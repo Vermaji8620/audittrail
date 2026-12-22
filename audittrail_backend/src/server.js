@@ -16,7 +16,14 @@ const item=data=>({data});
 const list=data=>({data,meta:{total:data.length,page:1,pageSize:data.length||1}});
 const err=(res,status,code,message,fields)=>res.status(status).json({status,code,message,...(fields?{fields}:{})});
 const now=()=>new Date().toISOString();
-const readOnly=new Set(['auditor','viewer']);
+const permissions={
+  owner:new Set(['dashboard.view','findings.view','frameworks.view','accounts.manage','scans.run','checks.configure','findings.assign','findings.status','remediation.generate','remediation.apply','exceptions.request','exceptions.decide','evidence.add','packages.manage','packages.share','packages.view','reports.export','reports.finalize','users.manage','settings.manage','activity.view','view_as']),
+  compliance_manager:new Set(['dashboard.view','findings.view','frameworks.view','scans.run','findings.assign','findings.status','exceptions.request','exceptions.decide','evidence.add','packages.manage','packages.share','packages.view','reports.export','reports.finalize','activity.view']),
+  security_engineer:new Set(['dashboard.view','findings.view','frameworks.view','accounts.manage','scans.run','checks.configure','findings.assign','findings.status','remediation.generate','remediation.apply','exceptions.request','evidence.add','packages.view','reports.export','activity.view']),
+  cloud_engineer:new Set(['dashboard.view','findings.view','frameworks.view','scans.run_own','findings.status_own','remediation.generate_own','remediation.apply_own','exceptions.request_own']),
+  auditor:new Set(['packages.view_shared','reports.export_shared']),
+  viewer:new Set(['dashboard.view','findings.view','frameworks.view','packages.view','reports.export','activity.view']),
+};
 
 async function context(req,res,next){
   try{
@@ -25,14 +32,18 @@ async function context(req,res,next){
     const user=await findOne('users',{id:userId});
     const tenantId=req.header('x-organization-id')||user?.memberships?.[0]?.tenantId;
     const membership=user?.memberships?.find(m=>m.tenantId===tenantId);
-    if(!user||!membership)return err(res,401,'unauthenticated','Choose a valid demo user and organization.');
+    if(!user||user.status!=='active'||!membership)return err(res,401,'unauthenticated','Choose an active demo user and organization.');
     req.ctx={user,tenantId,role:membership.role};
     next();
   }catch(error){next(error);}
 }
 const tenantFilter=req=>({tenantId:req.ctx.tenantId});
 const scoped=(req,filter={})=>({...tenantFilter(req),...filter});
-const mayWrite=(req,res)=>{if(readOnly.has(req.ctx.role)){err(res,403,'forbidden','This demo role is read-only.');return false;}return true;};
+const can=(role,action)=>permissions[role]?.has(action)??false;
+const canOn=(role,action,owns)=>can(role,action)||Boolean(owns&&can(role,`${action}_own`));
+const deny=(res,message='Your role cannot perform this action.')=>err(res,403,'forbidden',message);
+const ownsAccount=async(req,account)=>Boolean(account&&account.ownerId===req.ctx.user.id);
+const ownsFinding=async(req,finding)=>Boolean(finding&&(finding.assigneeId===req.ctx.user.id||await ownsAccount(req,await findOne('accounts',scoped(req,{id:finding.accountId})))));
 
 app.get('/health',(_q,r)=>r.json({status:'ok',service:'AuditTrail demo API',mode:'simulated'}));
 app.get('/v1/catalog',(_q,r)=>r.json(item({version:CATALOG_VERSION,frameworks:FRAMEWORKS,controls:CONTROLS,checks:CHECKS})));
@@ -62,10 +73,12 @@ app.post('/v1/me/tenant',(q,r)=>{
 });
 
 app.get('/v1/accounts',async(q,r)=>{
+  if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const [accounts,users,findings,resources]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users'),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q))]);
   r.json(list(accounts.map(a=>({...a,ownerName:users.find(u=>u.id===a.ownerId)?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&f.status!=='resolved').length}))));
 });
 app.get('/v1/accounts/:id',async(q,r)=>{
+  if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const account=await findOne('accounts',scoped(q,{id:q.params.id}));
   if(!account)return err(r,404,'not_found','Account was not found.');
   const [resources,scans,findings,users]=await Promise.all([findMany('resources',scoped(q,{accountId:account.id})),findMany('scans',scoped(q,{accountId:account.id})),findMany('findings',scoped(q,{accountId:account.id})),findMany('users')]);
@@ -73,9 +86,12 @@ app.get('/v1/accounts/:id',async(q,r)=>{
 });
 
 app.post('/v1/accounts/:id/scans',async(q,r)=>{
-  if(!mayWrite(q,r))return;
+  if(!can(q.ctx.role,'scans.run')&&!can(q.ctx.role,'scans.run_own'))return deny(r);
   const account=await findOne('accounts',scoped(q,{id:q.params.id}));
   if(!account)return err(r,404,'not_found','Account was not found.');
+  const owned=await ownsAccount(q,account);
+  const assigned=await findMany('findings',scoped(q,{accountId:account.id,assigneeId:q.ctx.user.id,status:{$ne:'resolved'}}));
+  if(!canOn(q.ctx.role,'scans.run',owned||assigned.length>0))return deny(r,'Cloud engineers can scan only accounts they own or accounts with findings assigned to them.');
   if(account.status==='disconnected')return err(r,409,'account_disconnected','Reconnect this fictional account before scanning.');
   const rules=account.id==='ACC-0001'?CHECKS.filter(rule=>rule.provider===account.provider).slice(0,20):DEMO_SCAN_RULES.filter(rule=>rule.provider===account.provider);
   const startedAt=now(),scanId=await nextId('SCN');
@@ -106,26 +122,37 @@ app.post('/v1/accounts/:id/scans',async(q,r)=>{
   r.status(201).json(item(scan));
 });
 app.get('/v1/scans',async(q,r)=>{
+  if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const [scans,accounts,users]=await Promise.all([findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q)),findMany('users')]);
   r.json(list(scans.map(s=>({...s,accountName:accounts.find(a=>a.id===s.accountId)?.name||s.accountId,provider:accounts.find(a=>a.id===s.accountId)?.provider||'aws',requestedByName:users.find(u=>u.id===s.requestedBy)?.name||'Schedule'}))));
 });
 app.get('/v1/scans/:id',async(q,r)=>{
+  if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const scan=await findOne('scans',scoped(q,{id:q.params.id}));
   if(!scan)return err(r,404,'not_found','Scan not found.');
   const [account,user]=await Promise.all([findOne('accounts',scoped(q,{id:scan.accountId})),scan.requestedBy?findOne('users',{id:scan.requestedBy}):null]);
   const results=await findMany('scanResults',scoped(q,{scanId:scan.id}));
   r.json(item({scan,account,requestedByName:user?.name||'Schedule',results}));
 });
-app.get('/v1/scans/:id/results',async(q,r)=>{const scan=await findOne('scans',scoped(q,{id:q.params.id}));if(!scan)return err(r,404,'not_found','Scan not found.');r.json(list(await findMany('scanResults',scoped(q,{scanId:scan.id}))));});
+app.get('/v1/scans/:id/results',async(q,r)=>{if(!can(q.ctx.role,'dashboard.view'))return deny(r);const scan=await findOne('scans',scoped(q,{id:q.params.id}));if(!scan)return err(r,404,'not_found','Scan not found.');r.json(list(await findMany('scanResults',scoped(q,{scanId:scan.id}))));});
 
 app.get('/v1/findings',async(q,r)=>{
+  if(!can(q.ctx.role,'findings.view'))return deny(r);
   const [findings,accounts,users,resources]=await Promise.all([findMany('findings',tenantFilter(q),{sort:{firstSeen:-1}}),findMany('accounts',tenantFilter(q)),findMany('users'),findMany('resources',tenantFilter(q))]);
   const rows=findings.map(f=>{const rule=CHECKS.find(x=>x.id===f.checkId),account=accounts.find(x=>x.id===f.accountId);const due=Date.parse(f.firstSeen)+(rule?.severity==='critical'?7:rule?.severity==='high'?30:90)*86400000;return {...f,history:[],checkTitle:rule?.title||f.checkId,provider:account?.provider||rule?.provider||'aws',service:rule?.service||'Cloud configuration',resourceName:resources.find(x=>x.id===f.resourceId)?.name||f.resourceId||account?.name||f.accountId,resourceType:rule?.resourceType||'Cloud resource',assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(f.dueOverride||due).toISOString(),overdue:f.status!=='resolved'&&due<Date.now(),open:f.status!=='resolved'&&f.status!=='risk_accepted'};});
   r.json(list(rows));
 });
 app.patch('/v1/findings',async(q,r)=>{
-  if(!mayWrite(q,r))return;
+  if(!can(q.ctx.role,'findings.assign')&&!can(q.ctx.role,'findings.status')&&!can(q.ctx.role,'findings.status_own'))return deny(r);
   const ids=Array.isArray(q.body.ids)?q.body.ids:[];
+  if(!ids.length)return err(r,422,'validation_failed','Choose at least one finding.');
+  const findings=await Promise.all(ids.map(id=>findOne('findings',scoped(q,{id}))));
+  if(findings.some(f=>!f))return err(r,404,'not_found','One or more findings were not found.');
+  if(Object.hasOwn(q.body,'assigneeId')||Object.hasOwn(q.body,'dueOverride'))if(!can(q.ctx.role,'findings.assign'))return deny(r,'Your role cannot assign findings or change due dates.');
+  if(q.body.assigneeId){const assignee=await findOne('users',{id:q.body.assigneeId,status:'active'});const membership=assignee?.memberships?.find(m=>m.tenantId===q.ctx.tenantId);if(!membership||!['owner','security_engineer','cloud_engineer'].includes(membership.role))return err(r,422,'invalid_assignee','Choose an active owner, security engineer, or cloud engineer in this organization.');}
+  if(q.body.dueOverride!==undefined&&q.body.dueOverride!==null&&!Number.isFinite(Date.parse(q.body.dueOverride)))return err(r,422,'invalid_due_date','Enter a valid due date.');
+  if(Object.hasOwn(q.body,'status')||q.body.comment){for(const f of findings){const owns=await ownsFinding(q,f);if(!canOn(q.ctx.role,'findings.status',owns))return deny(r,'You can update only findings assigned to you or in accounts you own.');}}
+  if(q.body.status&&!['open','in_progress','remediation_applied','resolved','risk_accepted'].includes(q.body.status))return err(r,422,'validation_failed','The requested finding status is invalid.');
   let updated=0;
   for(const findingId of ids){
     const finding=await findOne('findings',scoped(q,{id:findingId}));
@@ -137,35 +164,38 @@ app.patch('/v1/findings',async(q,r)=>{
   }
   r.json(item({updated}));
 });
-app.get('/v1/checks',async(q,r)=>{const providers=new Set((await findMany('accounts',{tenantId:q.ctx.tenantId})).map(a=>a.provider));r.json(list(CHECKS.map(c=>({...c,enabled:true,applicable:providers.has(c.provider),passRate:null,failing:0,evaluated:0,controls:CONTROLS.filter(x=>x.checkIds.includes(c.id)).length}))));});
-app.get('/v1/frameworks',async(q,r)=>{const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(list(FRAMEWORKS.filter(f=>allowed.has(f.key))));});
-app.get('/v1/remediation/queue',async(q,r)=>{const findings=await findMany('findings',scoped(q,{status:{$in:['open','in_progress','remediation_applied']}}));const rows=findings.map(f=>({...f,check:CHECKS.find(c=>c.id===f.checkId)}));r.json(list(rows));});
-app.post('/v1/remediations/preview',async(q,r)=>{const check=CHECKS.find(c=>c.id===q.body.checkId);if(!check)return err(r,404,'not_found','Check was not found.');r.json(item({checkId:check.id,format:q.body.format||'terraform',script:`# SIMULATED PREVIEW ONLY\n# ${check.title}\n# No cloud API calls or infrastructure changes are performed.`}));});
+app.get('/v1/checks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const providers=new Set((await findMany('accounts',tenantFilter(q))).map(a=>a.provider));r.json(list(CHECKS.map(c=>({...c,enabled:true,applicable:providers.has(c.provider),passRate:null,failing:0,evaluated:0,controls:CONTROLS.filter(x=>x.checkIds.includes(c.id)).length}))));});
+app.get('/v1/frameworks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(list(FRAMEWORKS.filter(f=>allowed.has(f.key))));});
+app.get('/v1/remediation/queue',async(q,r)=>{if(!can(q.ctx.role,'remediation.generate')&&!can(q.ctx.role,'remediation.generate_own'))return deny(r);const findings=await findMany('findings',scoped(q,{status:{$in:['open','in_progress','remediation_applied']}}));const rows=[];for(const f of findings){if(can(q.ctx.role,'remediation.generate')||await ownsFinding(q,f))rows.push({...f,check:CHECKS.find(c=>c.id===f.checkId)});}r.json(list(rows));});
+app.post('/v1/remediations/preview',async(q,r)=>{const check=CHECKS.find(c=>c.id===q.body.checkId);if(!check)return err(r,404,'not_found','Check was not found.');const ids=Array.isArray(q.body.findingIds)?q.body.findingIds:[];if(!ids.length)return err(r,422,'validation_failed','Choose at least one finding.');const findings=await Promise.all(ids.map(id=>findOne('findings',scoped(q,{id,checkId:check.id}))));if(findings.some(f=>!f))return err(r,404,'not_found','One or more findings were not found for that check.');for(const f of findings)if(!canOn(q.ctx.role,'remediation.generate',await ownsFinding(q,f)))return deny(r,'Your role cannot generate a remediation for these findings.');r.json(item({checkId:check.id,format:q.body.format||'terraform',script:`# SIMULATED PREVIEW ONLY\n# ${check.title}\n# No cloud API calls or infrastructure changes are performed.`}));});
 app.post('/v1/remediations',async(q,r)=>{
-  if(!mayWrite(q,r))return;
+  if(!can(q.ctx.role,'remediation.generate')&&!can(q.ctx.role,'remediation.generate_own'))return deny(r);
   const check=CHECKS.find(c=>c.id===q.body.checkId);
   if(!check||!Array.isArray(q.body.findingIds)||!q.body.findingIds.length)return err(r,422,'validation_failed','Choose a valid check and at least one finding.');
   const findings=await Promise.all(q.body.findingIds.map(id=>findOne('findings',scoped(q,{id}))));
   if(findings.some(f=>!f||f.checkId!==check.id))return err(r,404,'not_found','One or more findings were not found for that check.');
+  for(const f of findings)if(!canOn(q.ctx.role,'remediation.generate',await ownsFinding(q,f)))return deny(r,'Your role cannot generate a remediation for these findings.');
   if(new Set(findings.map(f=>f.accountId)).size!==1)return err(r,422,'validation_failed','A remediation can include findings from only one account.');
   const remediation={id:await nextId('REM'),tenantId:q.ctx.tenantId,checkId:check.id,findingIds:q.body.findingIds,format:q.body.format||'terraform',script:`# SIMULATED ONLY\n# ${check.title}\n# This preview is not executable and never calls a cloud provider.`,status:'generated',generatedBy:q.ctx.user.id,generatedAt:now()};
   await insert('remediations',remediation);r.status(201).json(item(remediation));
 });
 app.post('/v1/remediations/:id/applied',async(q,r)=>{
-  if(!mayWrite(q,r))return;
+  if(!can(q.ctx.role,'remediation.apply')&&!can(q.ctx.role,'remediation.apply_own'))return deny(r);
   const remediation=await findOne('remediations',scoped(q,{id:q.params.id}));
   if(!remediation)return err(r,404,'not_found','Remediation was not found.');
   if(remediation.status!=='generated')return err(r,409,'invalid_state','Only a generated remediation can be marked applied.');
-  await update('remediations',{id:remediation.id,tenantId:q.ctx.tenantId},{status:'applied',appliedBy:q.ctx.user.id,appliedAt:now()});
   const findings=await findMany('findings',scoped(q,{id:{$in:remediation.findingIds}}));
+  if(findings.length!==remediation.findingIds.length)return err(r,409,'invalid_state','The remediation no longer matches its findings.');
+  for(const f of findings)if(!canOn(q.ctx.role,'remediation.apply',await ownsFinding(q,f)))return deny(r,'Your role cannot apply this remediation.');
+  await update('remediations',{id:remediation.id,tenantId:q.ctx.tenantId},{status:'applied',appliedBy:q.ctx.user.id,appliedAt:now()});
   for(const finding of findings)await update('findings',{id:finding.id,tenantId:q.ctx.tenantId},{status:'remediation_applied',remediationId:remediation.id,history:[...(finding.history||[]),{at:now(),by:q.ctx.user.id,type:'remediation',text:'Simulated remediation marked applied; a rescan is required to verify.'}]});
   const account=await findOne('accounts',scoped(q,{id:findings[0]?.accountId}));
   if(account){account.checkOverrides={...(account.checkOverrides||{}),[remediation.checkId]:'passed'};await replace('accounts',account);}
   r.json(item({ok:true,remediationId:remediation.id}));
 });
-app.get('/v1/evidence',async(q,r)=>r.json(list(await findMany('evidence',tenantFilter(q),{sort:{collectedAt:-1}}))));
+app.get('/v1/evidence',async(q,r)=>{if(!can(q.ctx.role,'packages.view')&&!can(q.ctx.role,'evidence.add'))return deny(r);r.json(list(await findMany('evidence',tenantFilter(q),{sort:{collectedAt:-1}})));});
 app.post('/v1/evidence',async(q,r)=>{
-  if(!mayWrite(q,r))return;
+  if(!can(q.ctx.role,'evidence.add'))return deny(r);
   const input=q.body||{};
   if(!Array.isArray(input.controlIds)||!input.controlIds.length||String(input.title||'').trim().length<4)return err(r,422,'validation_failed','Evidence needs a title and at least one control.');
   if(Date.parse(input.periodEnd)<Date.parse(input.periodStart))return err(r,422,'validation_failed','Evidence period end must not be before its start.');
@@ -173,6 +203,7 @@ app.post('/v1/evidence',async(q,r)=>{
   await insert('evidence',evidence);r.status(201).json(item(evidence));
 });
 app.get('/v1/dashboard',async(q,r)=>{
+  if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const [findings,scans,accounts]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q))]);
   const open=findings.filter(f=>f.status!=='resolved'&&f.status!=='risk_accepted');
   const latest= [...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt))[0];
