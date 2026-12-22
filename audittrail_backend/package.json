@@ -6,13 +6,17 @@
   "scripts": {
     "dev": "node --env-file=.env --watch src/server.js",
     "start": "node --env-file=.env src/server.js",
-    "check": "node --check src/server.js && node --check src/standalone.js && node --check src/store.js"
+    "build": "node --check src/server.js && node --check src/store.js && node --check src/schema.js && node --check src/repositories.js && node --check src/catalog.js && node --check src/demo-rules.js && node --check scripts/setup-schema.js && node --check scripts/seed-demo.js",
+    "check": "npm run build",
+    "db:schema": "node --env-file=.env scripts/setup-schema.js",
+    "db:seed": "node --env-file=.env scripts/seed-demo.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "mongodb": "^6.15.0"
   }
 }

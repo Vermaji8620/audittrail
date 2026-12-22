@@ -2,7 +2,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Role, Session, Tenant, ThemePref, User } from "@/types";
 import { getDb } from "@/services/db";
-import { isExpired, memberRole, onSession, readSession, sessionRole, touchSession, writeSession } from "@/services/session";
+import { isExpired, onSession, readSession, touchSession, writeSession } from "@/services/session";
+import { meApi } from "@/services/api";
 import { useDataVersion } from "@/hooks/useApi";
 import { availableMonths } from "@/lib/engine";
 
@@ -10,7 +11,7 @@ interface AppState {
   ready: boolean;
   session: Session | null;
   expired: boolean;
-  user?: User;
+  user?: Omit<User, "password">;
   tenant?: Tenant;
   tenants: Tenant[];
   role?: Role;
@@ -35,9 +36,19 @@ function serverSnapshot() { return null; }
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
+  const [profile, setProfile] = useState<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role } | null>(null);
   useEffect(() => { getDb(); setMounted(true); }, []);
   const session = useSyncExternalStore(onSession, readSessionSnapshot, serverSnapshot);
   const version = useDataVersion();
+  useEffect(() => {
+    let active = true;
+    if (!session?.tenantId) { setProfile(null); return; }
+    setProfile(null);
+    meApi.get().then((result) => { if (active) setProfile(result.data); }).catch(() => {
+      if (active) { setProfile(null); writeSession(null); }
+    });
+    return () => { active = false; };
+  }, [session?.userId, session?.tenantId]);
 
   // theme
   const [theme, setThemeState] = useState<ThemePref>("system");
@@ -77,12 +88,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const derived = useMemo(() => {
     if (!mounted) return { user: undefined, tenant: undefined, tenants: [] as Tenant[], role: undefined, memberRole: undefined, expired: false, periods: [] as string[] };
     const db = getDb();
-    const user = session ? db.users.find((u) => u.id === session.userId) : undefined;
-    const tenants = user ? db.tenants.filter((t) => user.memberships.some((m) => m.tenantId === t.id)) : [];
-    const tenant = session ? db.tenants.find((t) => t.id === session.tenantId) : undefined;
-    return { user, tenant, tenants, role: sessionRole(session), memberRole: memberRole(session), expired: session ? isExpired(session) : false, periods: availableMonths(db) };
+    const user = profile?.user;
+    const tenants = profile?.tenants ?? [];
+    const tenant = tenants.find((t) => t.id === session?.tenantId);
+    return { user, tenant, tenants, role: profile?.role, memberRole: profile?.memberRole, expired: session ? isExpired(session) : false, periods: availableMonths(db) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, session, version, tick]);
+  }, [mounted, session, profile, version, tick]);
 
   // apply the signed-in user's saved preferences once per user
   const [prefUser, setPrefUser] = useState<string | null>(null);
@@ -101,7 +112,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setPeriod = useCallback((k: string) => setPeriodMap((m) => ({ ...m, [tenantId]: k })), [tenantId]);
 
   const value: AppState = {
-    ready: mounted,
+    ready: mounted && (!session?.tenantId || Boolean(profile?.user.id === session.userId && profile.tenants.some((t) => t.id === session.tenantId))),
     session,
     ...derived,
     viewingAs: session?.viewAsRole && derived.memberRole === "owner" ? session.viewAsRole : undefined,

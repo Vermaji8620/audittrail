@@ -1,4 +1,5 @@
 import type { ApiError, ApiItem, ApiList } from "@/types";
+import { readSession } from "./session";
 
 export class HttpError extends Error implements ApiError {
   status: number; code: string; fields?: Record<string, string>;
@@ -45,3 +46,28 @@ export function isApiError(e: unknown): e is ApiError {
   return typeof e === "object" && e !== null && "status" in e && "message" in e;
 }
 export function errorMessage(e: unknown) { return isApiError(e) ? e.message : "Something went wrong. Try again."; }
+
+export async function httpRequest<T>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "");
+  if (!baseUrl) throw { status: 503, code: "api_unconfigured", message: "The API URL is not configured." } satisfies ApiError;
+  const session = readSession();
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(session?.userId ? { "X-Demo-User": session.userId } : {}),
+        ...(session?.tenantId ? { "X-Organization-Id": session.tenantId } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch {
+    throw { status: 0, code: "network_error", message: "The API could not be reached." } satisfies ApiError;
+  }
+  const payload = await response.json().catch(() => null) as (ApiError & T) | null;
+  if (!response.ok) throw payload && typeof payload === "object" && "message" in payload
+    ? payload
+    : { status: response.status, code: "request_failed", message: "The API request failed." } satisfies ApiError;
+  return payload as T;
+}
