@@ -17,6 +17,7 @@ interface AppState {
   role?: Role;
   memberRole?: Role;
   viewingAs?: Role;
+  switchOrganization: (tenantId: string) => Promise<Role>;
   period: string;
   periods: string[];
   setPeriod: (k: string) => void;
@@ -38,6 +39,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role } | null>(null);
+  const switchOrganization = useCallback(async (tenantId: string) => {
+    await meApi.switchTenant(tenantId);
+    try {
+      const result = await meApi.get();
+      const { session: refreshedSession, ...refreshedProfile } = result.data;
+      writeSession({ ...refreshedSession, role: result.data.role });
+      setProfile(refreshedProfile);
+      return result.data.role;
+    } catch (error) {
+      writeSession(null);
+      setProfile(null);
+      throw error;
+    }
+  }, []);
   useEffect(() => {
     getDb();
     meApi.get().then((result) => {
@@ -124,6 +139,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     session,
     ...derived,
     viewingAs: session?.viewAsRole && derived.memberRole === "owner" ? session.viewAsRole : undefined,
+    switchOrganization,
     period,
     setPeriod,
     theme,

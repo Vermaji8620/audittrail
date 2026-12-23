@@ -73,12 +73,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
   const pathname = usePathname();
-  const { role, tenant, tenants } = useApp();
+  const { role, tenant, tenants, switchOrganization } = useApp();
   const router = useRouter();
   const { push } = useToast();
   const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => canOpen(role, i.href)) })).filter((g) => g.items.length);
   const switchTenant = async (id: string) => {
-    try { await meApi.switchTenant(id); router.push(role === "auditor" ? "/audits" : "/dashboard"); push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` }); }
+    try { const nextRole = await switchOrganization(id); router.push(nextRole === "auditor" ? "/audits" : "/dashboard"); push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` }); }
     catch { push({ tone: "error", title: "Couldn't switch organization" }); }
   };
   return (

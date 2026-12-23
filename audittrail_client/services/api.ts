@@ -151,9 +151,9 @@ export const meApi = {
   }),
   /** POST /v1/me/tenant */
   switchTenant: async (tenantId: string) => {
-    const result = await httpRequest<ReturnType<typeof item<{ tenantId: string }>>>("POST", "/v1/me/tenant", { tenantId });
+    const result = await httpRequest<ReturnType<typeof item<{ tenantId: string; role: Role }>>>("POST", "/v1/me/tenant", { tenantId });
     const session = readSession();
-    if (session) writeSession({ ...session, tenantId: result.data.tenantId, viewAsRole: undefined, lastActivityAt: now() });
+    if (session) writeSession({ ...session, tenantId: result.data.tenantId, role: result.data.role, viewAsRole: undefined, lastActivityAt: now() });
     return result;
   },
   /** POST /v1/me/view-as (owner preview only; the backend would scope a preview token) */

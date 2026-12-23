@@ -169,9 +169,13 @@ app.get('/v1/me',async(q,r)=>{
   r.json(item({user,tenants,role:q.ctx.role,memberRole:q.ctx.role,session:{userId:q.ctx.user.id,tenantId:q.ctx.tenantId,issuedAt:q.ctx.session.issuedAt,lastActivityAt:q.ctx.session.lastActivityAt},csrfToken:q.ctx.session.csrfToken}));
 });
 app.post('/v1/me/tenant',async(q,r)=>{
-  if(!q.ctx.user.memberships.some(m=>m.tenantId===q.body.tenantId))return err(r,403,'forbidden','Organization access denied.');
-  await update('sessions',{id:q.ctx.session.id},{tenantId:q.body.tenantId});
-  r.json(item({tenantId:q.body.tenantId}));
+  const tenantId=typeof q.body?.tenantId==='string'?q.body.tenantId.trim():'';
+  if(!tenantId)return err(r,422,'validation_failed','A valid organization is required.');
+  const membership=q.ctx.user.memberships.find(m=>m.tenantId===tenantId);
+  if(!membership)return err(r,403,'forbidden','Organization access denied.');
+  const switched=await update('sessions',{id:q.ctx.session.id,userId:q.ctx.user.id,revokedAt:{$exists:false}},{tenantId});
+  if(switched.matchedCount!==1)return err(r,401,'session_expired','Your session has expired. Sign in again.');
+  r.json(item({tenantId,role:membership.role}));
 });
 app.post('/v1/users/invitations',async(q,r)=>{
   if(!can(q.ctx.role,'users.manage'))return deny(r);
