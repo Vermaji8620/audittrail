@@ -23,7 +23,7 @@ This map describes the current split between the client service layer in `auditt
 | `authApi.quickAccounts` | `GET /v1/auth/quick-access` | Same | Connected for demo environments. The route returns 404 in Production. |
 | `authApi.signUp` | `POST /v1/auth/users` | — | Not supported. Public self-service sign-up is disabled; account creation must use an invitation. The old local service helper remains unused by the invitation page. |
 | `authApi.resendCode`, `verify` | `POST /v1/auth/verifications/resend`, `POST /v1/auth/verifications` | — | Not connected. Previous local email-verification flow is not part of the current invite acceptance flow. |
-| `authApi.requestReset`, `checkReset`, `resetPassword` | `POST /v1/auth/password-resets`, `GET /v1/auth/password-resets/:token`, `POST /v1/auth/password-resets/:token` | — | Missing. The forgot/reset password UI still uses local demo handlers and is not production-ready. |
+| `authApi.requestReset`, `checkReset`, `resetPassword` | `POST /v1/auth/password-resets`, `GET /v1/auth/password-resets/:token`, `POST /v1/auth/password-resets/:token` | Same | Connected. Reset requests return the same generic response for existing and unknown addresses; active reset tokens are random, stored as SHA-256 hashes, expire after 30 minutes, and are invalidated after a newer reset email is sent successfully. Resend sends the link when configured. Completion atomically consumes the token, updates the scrypt password hash, revokes all active sessions, and records an audit event. The token check reveals validity only, not the account email. |
 | `meApi.get` | `GET /v1/me` | Same | Connected. Returns user without password fields, memberships, organizations, role, safe session metadata and CSRF token. Requires a valid session cookie. |
 | `meApi.switchTenant` | `POST /v1/me/tenant` | Same | Connected. Checks membership and updates the selected organization in the server-side session. |
 | `meApi.update`, `changePassword` | `PATCH /v1/me`, `POST /v1/me/password` | — | Client-local only; backend routes are missing. |
@@ -43,7 +43,7 @@ This map describes the current split between the client service layer in `auditt
 | `activityApi.list` | `GET /v1/audit-log` | — | Missing. |
 | `notificationsApi.list`, `markRead`, `markAllRead` | `GET /v1/notifications`, `POST /v1/notifications/:id/read`, `POST /v1/notifications/read-all` | — | Missing. |
 | `reportsApi.history`, `record`, `data` | `GET /v1/reports/history`, `POST /v1/reports/history`, `GET /v1/reports/data` | — | Missing. |
-| `usersApi.list`, `invite`, `update` | `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id` | `POST /v1/users/invitations` | Invitation creation is connected and sends email through Resend when configured. The users list and user updates are still client-local. Consequently, accepted invitees do not yet appear in the sender’s API-backed users list. |
+| `usersApi.list`, `invite`, `update` | `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id` | Same | Connected. The list is scoped to the selected organization and includes unexpired pending invitations plus active and deactivated members. Role changes update only that organization's membership; status changes affect the account globally and deactivation revokes active sessions. Self changes and removal of the last active owner are rejected. |
 | `settingsApi.get`, `update` | `GET /v1/settings`, `PATCH /v1/settings` | — | Missing. Client remains local. |
 | `settingsApi.resetWorkspace`, `restoreDefaults` | `POST /v1/workspace/reset`, `POST /v1/workspace/restore-defaults` | `POST /v1/workspace/reset` | Reset deliberately returns `409 reset_requires_seed_command`; restore-defaults is missing. Shared database reset remains an explicit reviewed operation. |
 | `searchApi.query` | `GET /v1/search?q=...` | — | Missing. Client remains local. |
@@ -51,7 +51,7 @@ This map describes the current split between the client service layer in `auditt
 
 ## Backend route inventory
 
-Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-access`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current`, `POST /v1/auth/invitations/accept`, `GET /v1/me`, `POST /v1/me/tenant`, `POST /v1/users/invitations`, account list/detail, scan start/list/detail/results, findings list/detail/bulk update, checks list, frameworks list, remediation queue/preview/create/applied, evidence list/create, dashboard, and the explicit reset rejection route.
+Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-access`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current`, `POST /v1/auth/invitations/accept`, public password-reset request/check/complete routes, `GET /v1/me`, `POST /v1/me/tenant`, `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id`, account list/detail, scan start/list/detail/results, findings list/detail/bulk update, checks list, frameworks list, remediation queue/preview/create/applied, evidence list/create, dashboard, and the explicit reset rejection route.
 
 ## Authorization and deployment notes
 
@@ -59,7 +59,7 @@ Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-acc
 - Organization membership is checked when selecting a tenant; data routes scope records to that tenant.
 - Existing route permissions cover account/scan reads, scan starts, finding reads/updates, remediation routes, evidence routes, check/framework reads and dashboard reads. Cloud-engineer ownership/assignment limits and finding assignment permissions are enforced.
 - Invitation creation requires the `users.manage` capability. Invitation acceptance requires a valid, unused, unexpired token and activates the invited account only.
-- Routes that do not exist cannot enforce their planned role policies yet. Missing examples include account management, user listing/role changes, delegation limits, exceptions, check configuration and evidence review.
-- Resend invitation delivery requires `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `NEXT_PUBLIC_APP_URL`; the sender domain must be verified with Resend.
+- Routes that do not exist cannot enforce their planned role policies yet. Missing examples include account management, delegation limits, exceptions, check configuration and evidence review.
+- Resend invitation and password-reset delivery require `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `NEXT_PUBLIC_APP_URL`; the sender domain must be verified with Resend.
 - Local, Preview and Production use the same MongoDB URI/database by design. There is no environment data partition. Session cookies are origin-scoped and secure in Production.
-- Production authentication still needs a backend password-reset flow and appropriate sign-in/invitation rate limiting before it should be treated as a complete production-auth system.
+- Production authentication still needs appropriate sign-in/invitation/password-reset rate limiting before it should be treated as a complete production-auth system.

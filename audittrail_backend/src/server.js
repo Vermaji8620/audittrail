@@ -4,7 +4,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { fileURLToPath } from 'node:url';
 import { DEMO_SCAN_RULES } from './demo-rules.js';
 import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS } from './catalog.js';
-import { closeRepositories, connectRepositories, findMany, findOne, insert, nextId, replace, update } from './repositories.js';
+import { closeRepositories, connectRepositories, findMany, findOne, insert, nextId, replace, update, updateMany } from './repositories.js';
 
 const app=express();
 app.disable('x-powered-by');
@@ -80,7 +80,9 @@ app.post('/v1/auth/sessions',async(q,r)=>{
   const time=now();
   const raw=randomBytes(32).toString('base64url'),csrfToken=randomBytes(32).toString('base64url');
   const session={id:tokenHash(raw),userId:user.id,tenantId:membership.tenantId,csrfToken,issuedAt:time,lastActivityAt:time,expiresAt:new Date(Date.now()+8*60*60*1000).toISOString()};
-  if(!user.passwordHash){const migrated={...user,passwordHash:passwordDigest(String(q.body.password))};delete migrated.password;await replace('users',migrated);}
+  const updatedUser={...user,lastActiveAt:time};
+  if(!user.passwordHash){updatedUser.passwordHash=passwordDigest(String(q.body.password));delete updatedUser.password;}
+  await replace('users',updatedUser);
   await insert('sessions',session);r.cookie(cookieName,raw,cookieOptions);
   r.json(item({session:{userId:user.id,tenantId:membership.tenantId,issuedAt:time,lastActivityAt:time},csrfToken,role:membership.role,needsOnboarding:false}));
 });
@@ -92,13 +94,53 @@ app.post('/v1/auth/invitations/accept',async(q,r)=>{
   let user=await findOne('users',{email});
   if(!user){user={id:`USR-${randomBytes(6).toString('hex')}`,name,email,title:'',memberships:[{tenantId:invitation.tenantId,role:invitation.role}],status:'active',emailVerified:true,createdAt:now(),preferences:{theme:'system',reduceMotion:false}};}
   else if(user.status!=='invited'||!user.memberships?.some(m=>m.tenantId===invitation.tenantId&&m.role===invitation.role))return err(r,409,'invitation_mismatch','This invitation no longer matches an invited account.');
-  user={...user,name,passwordHash:passwordDigest(password),status:'active',emailVerified:true};delete user.password;await replace('users',user);
+  user={...user,name,passwordHash:passwordDigest(password),status:'active',emailVerified:true,lastActiveAt:now()};delete user.password;await replace('users',user);
   await update('invitations',{id:invitation.id},{usedAt:now()});
   const issuedAt=now(),raw=randomBytes(32).toString('base64url'),csrfToken=randomBytes(32).toString('base64url');
   await insert('sessions',{id:tokenHash(raw),userId:user.id,tenantId:invitation.tenantId,csrfToken,issuedAt,lastActivityAt:issuedAt,expiresAt:new Date(Date.now()+8*60*60*1000).toISOString()});
   r.cookie(cookieName,raw,cookieOptions);r.status(201).json(item({session:{userId:user.id,tenantId:invitation.tenantId,issuedAt,lastActivityAt:issuedAt},csrfToken,role:invitation.role,needsOnboarding:false}));
 });
 app.delete('/v1/auth/sessions/current',async(q,r)=>{const token=cookies(q)[cookieName];if(token)await update('sessions',{id:tokenHash(token),revokedAt:{$exists:false}},{revokedAt:now()});r.clearCookie(cookieName,{...cookieOptions,maxAge:undefined});r.json(item({ok:true}));});
+app.post('/v1/auth/password-resets',async(q,r)=>{
+  const email=String(q.body.email||'').trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return err(r,422,'validation_failed','Enter a valid email.',{email:'Enter a valid email.'});
+  const user=await findOne('users',{email,status:'active'});
+  const base=(process.env.NEXT_PUBLIC_APP_URL||allowedOrigins[0]||'').replace(/\/$/,'');
+  if(user&&process.env.RESEND_API_KEY&&process.env.RESEND_FROM_EMAIL&&base){
+    const raw=randomBytes(32).toString('base64url'),createdAt=now();
+    await insert('resetTokens',{token:tokenHash(raw),email,expiresAt:new Date(Date.now()+30*60*1000).toISOString(),used:false,createdAt});
+    const link=`${base}/reset-password?token=${encodeURIComponent(raw)}`;
+    try{
+      const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.RESEND_FROM_EMAIL,to:[email],subject:'Reset your AuditTrail password',html:`<p>We received a request to reset your AuditTrail password.</p><p><a href="${link}">Choose a new password</a></p><p>This one-time link expires in 30 minutes. If you did not request it, you can ignore this email.</p>`})});
+      if(!sent.ok){await update('resetTokens',{token:tokenHash(raw),used:false},{used:true,usedAt:now()});console.error('Password reset email delivery failed.',{status:sent.status});}
+      else await updateMany('resetTokens',{email,used:false,token:{$ne:tokenHash(raw)}},{used:true,usedAt:now()});
+    }catch(error){await update('resetTokens',{token:tokenHash(raw),used:false},{used:true,usedAt:now()});console.error('Password reset email delivery failed.',error);}
+  }else if(user){
+    console.error('Password reset email delivery is not configured.');
+  }
+  r.status(202).json(item({requested:true}));
+});
+app.get('/v1/auth/password-resets/:token',async(q,r)=>{
+  const token=String(q.params.token||'');
+  if(token.length<32||token.length>128)return err(r,410,'invalid_token','This reset link is invalid or has expired.');
+  const reset=await findOne('resetTokens',{token:tokenHash(token),used:false,expiresAt:{$gt:now()}});
+  if(!reset)return err(r,410,'invalid_token','This reset link is invalid or has expired.');
+  r.json(item({valid:true}));
+});
+app.post('/v1/auth/password-resets/:token',async(q,r)=>{
+  const token=String(q.params.token||''),password=String(q.body.password||'');
+  if(password.length<12||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password)||!/[^A-Za-z0-9]/.test(password))return err(r,422,'validation_failed',"Password doesn't meet every rule.",{password:"Password doesn't meet every rule."});
+  const reset=await findOne('resetTokens',{token:tokenHash(token),used:false,expiresAt:{$gt:now()}});
+  if(!reset)return err(r,410,'invalid_token','This reset link is invalid or has expired.');
+  const user=await findOne('users',{email:reset.email,status:'active'});
+  if(!user)return err(r,410,'invalid_token','This reset link is invalid or has expired.');
+  const consumed=await update('resetTokens',{token:reset.token,used:false,expiresAt:{$gt:now()}},{used:true,usedAt:now()});
+  if(consumed.modifiedCount!==1)return err(r,410,'invalid_token','This reset link is invalid or has expired.');
+  const updated={...user,passwordHash:passwordDigest(password),lastPasswordResetAt:now()};delete updated.password;await replace('users',updated);
+  await updateMany('sessions',{userId:user.id,revokedAt:{$exists:false}},{revokedAt:now()});
+  for(const membership of user.memberships||[])await insert('auditEvents',{id:await nextId('LOG'),tenantId:membership.tenantId,at:now(),actorId:user.id,action:'user.password_reset',entity:user.id,summary:`${user.name} reset their password.`});
+  r.json(item({ok:true}));
+});
 app.use('/v1',context);
 
 app.get('/v1/me',async(q,r)=>{
@@ -127,6 +169,42 @@ app.post('/v1/users/invitations',async(q,r)=>{
   const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.RESEND_FROM_EMAIL,to:[email],subject:'You are invited to AuditTrail',html:`<p>You have been invited to join an AuditTrail organization.</p><p><a href="${link}">Accept invitation</a></p><p>This link expires in 7 days.</p>`})});
   if(!sent.ok){await update('invitations',{id},{usedAt:now()});return err(r,502,'email_delivery_failed','The invitation email could not be sent.');}
   r.status(201).json(item({email,role,expiresAt:invitation.expiresAt}));
+});
+app.get('/v1/users',async(q,r)=>{
+  if(!can(q.ctx.role,'users.manage'))return deny(r);
+  const [users,invitations]=await Promise.all([findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('invitations',{tenantId:q.ctx.tenantId,usedAt:{$exists:false},expiresAt:{$gt:now()}})]);
+  const rows=users.map(user=>{
+    const membership=user.memberships.find(m=>m.tenantId===q.ctx.tenantId);
+    return {id:user.id,name:user.name,email:user.email,title:user.title||'',status:user.status,lastActiveAt:user.lastActiveAt,role:membership.role,auditorFirm:user.auditorFirm,isSelf:user.id===q.ctx.user.id};
+  });
+  const knownEmails=new Set(rows.map(user=>user.email.toLowerCase()));
+  for(const invitation of invitations){
+    if(knownEmails.has(invitation.email.toLowerCase()))continue;
+    rows.push({id:invitation.id,name:invitation.email.split('@')[0],email:invitation.email,title:'',status:'invited',role:invitation.role,isSelf:false});
+    knownEmails.add(invitation.email.toLowerCase());
+  }
+  r.json(list(rows));
+});
+app.patch('/v1/users/:id',async(q,r)=>{
+  if(!can(q.ctx.role,'users.manage'))return deny(r);
+  const patch=q.body||{},keys=Object.keys(patch),validRoles=['owner','compliance_manager','security_engineer','cloud_engineer','auditor','viewer'];
+  if(!keys.length||keys.some(key=>!['role','status'].includes(key))||('role'in patch&&!validRoles.includes(patch.role))||('status'in patch&&!['active','deactivated'].includes(patch.status)))return err(r,422,'validation_failed','A valid role or status change is required.');
+  if(q.params.id===q.ctx.user.id)return err(r,409,'self','You can\'t change your own role or status.');
+  const user=await findOne('users',{id:q.params.id,'memberships.tenantId':q.ctx.tenantId});
+  if(!user)return err(r,404,'not_found','User was not found.');
+  const membership=user.memberships.find(m=>m.tenantId===q.ctx.tenantId);
+  const owners=await findMany('users',{status:'active','memberships.tenantId':q.ctx.tenantId});
+  const activeOwners=owners.filter(x=>x.memberships.some(m=>m.tenantId===q.ctx.tenantId&&m.role==='owner'));
+  const removingLastOwner=membership.role==='owner'&&activeOwners.length<=1&&((patch.role&&patch.role!=='owner')||patch.status==='deactivated');
+  if(removingLastOwner)return err(r,409,'last_owner','Every workspace needs at least one active owner.');
+  if(patch.role)await update('users',{id:user.id,'memberships.tenantId':q.ctx.tenantId},{$set:{'memberships.$.role':patch.role}});
+  if(patch.status)await update('users',{id:user.id},{status:patch.status});
+  if(patch.status==='deactivated')await updateMany('sessions',{userId:user.id,revokedAt:{$exists:false}},{revokedAt:now()});
+  const action=patch.role?'user.role_changed':'user.status_changed';
+  const roleNames={owner:'Owner',compliance_manager:'Compliance Manager',security_engineer:'Security Engineer',cloud_engineer:'Cloud Engineer',auditor:'Auditor',viewer:'Viewer'};
+  const summary=patch.role?`Changed ${user.name}'s role to ${roleNames[patch.role]}.`:`${patch.status==='deactivated'?'Deactivated':'Reactivated'} ${user.name}.`;
+  await insert('auditEvents',{id:await nextId('LOG'),tenantId:q.ctx.tenantId,at:now(),actorId:q.ctx.user.id,action,entity:user.id,summary});
+  r.json(item({ok:true}));
 });
 
 app.get('/v1/accounts',async(q,r)=>{

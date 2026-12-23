@@ -33,7 +33,8 @@ export async function findMany(name,filter={},options={}){return (await collecti
 export async function findOne(name,filter){const doc=await collection(name).findOne(filter);return doc?clean(doc):null;}
 export async function insert(name,doc){const id=keyFor(name,doc);await collection(name).insertOne({...doc,_id:id});return doc;}
 export async function replace(name,doc){const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
-export async function update(name,filter,changes){return collection(name).updateOne(filter,{$set:changes});}
+export async function update(name,filter,changes){return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
+export async function updateMany(name,filter,changes){return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
 export async function remove(name,filter){return collection(name).deleteOne(filter);}
 const idCollections={SCN:'scans',FND:'findings',REM:'remediations',EXC:'exceptions',EVD:'evidence',AUD:'packages',LOG:'auditEvents',NTF:'notifications',RPT:'reports'};
 export async function nextId(prefix){

@@ -96,7 +96,7 @@ export function UsersPage() {
   const rows = useMemo(() => (data?.data ?? []).filter((u) => !roleFilter || u.role === roleFilter), [data, roleFilter]);
   const cols = useMemo<Col<URow>[]>(() => [
     { id: "name", accessorKey: "name", header: "Person", cell: ({ row }) => <span className="flex items-center gap-3"><Avatar name={row.original.name} size={30} /><span className="flex flex-col"><span className="font-medium">{row.original.name}{row.original.isSelf && <span className="text-ink-500"> (you)</span>}</span><span className="text-[12px] text-ink-500">{row.original.email}</span></span></span> },
-    { id: "role", accessorKey: "role", header: "Role", cell: ({ row }) => row.original.isSelf || row.original.status === "deactivated" ? ROLE_LABEL[row.original.role] : (
+    { id: "role", accessorKey: "role", header: "Role", cell: ({ row }) => row.original.isSelf || row.original.status !== "active" ? ROLE_LABEL[row.original.role] : (
       <Select aria-label={`Role for ${row.original.name}`} value={row.original.role} className="h-8 w-[190px]" onChange={(e) => run(() => usersApi.update(row.original.id, { role: e.target.value as Role }), { success: `${row.original.name} is now ${ROLE_LABEL[e.target.value as Role]}` })}>
         {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
       </Select>) },
@@ -104,7 +104,7 @@ export function UsersPage() {
     { id: "lastActiveAt", accessorFn: (r) => r.lastActiveAt ?? "", header: "Last active", cell: ({ row }) => fmtRelative(row.original.lastActiveAt) },
     { id: "actions", header: "", enableSorting: false, enableHiding: false, cell: ({ row }) => row.original.isSelf ? null : row.original.status === "deactivated"
       ? <Button size="sm" variant="ghost" onClick={() => run(() => usersApi.update(row.original.id, { status: "active" }), { success: `${row.original.name} reactivated` })}>Reactivate</Button>
-      : row.original.status === "invited" ? <Button size="sm" variant="ghost" icon="copy" onClick={async () => { await copyText(`${location.origin}/sign-up?email=${encodeURIComponent(row.original.email)}`); push({ tone: "success", title: "Invitation link copied" }); }}>Copy invite link</Button>
+      : row.original.status === "invited" ? null
       : <Button size="sm" variant="ghost" onClick={() => setDeactivate(row.original)}>Deactivate</Button> },
   ], [run, push]);
   const submitInvite = async (e: React.FormEvent) => {

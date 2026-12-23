@@ -27,7 +27,7 @@ export const documentSchemas = {
   settings: object(['tenantId'], { ...tenantProps,sla:{bsonType:'object'},notifyOn:{bsonType:'object'} }),
   reports: object(['id','tenantId','reportKey','title','generatedAt'], { ...idProps,...tenantProps,reportKey:string,title:string,generatedAt:string,format:string }),
   verifications: object(['email','code','expiresAt'], { email:string,code:string,expiresAt:string }),
-  reset_tokens: object(['email','token','expiresAt','used'], { email:string,token:string,expiresAt:string,used:{bsonType:'bool'} }),
+  reset_tokens: object(['email','token','expiresAt','used'], { email:string,token:string,expiresAt:string,used:{bsonType:'bool'},createdAt:string,usedAt:string }),
   sessions: object(['id','userId','tenantId','csrfToken','issuedAt','lastActivityAt','expiresAt'], { ...idProps,userId:string,tenantId:string,csrfToken:string,issuedAt:string,lastActivityAt:string,expiresAt:string,revokedAt:string }),
   invitations: object(['id','email','tenantId','role','tokenHash','expiresAt','createdAt'], { ...idProps,email:string,tenantId:string,role:string,tokenHash:string,expiresAt:string,createdAt:string,usedAt:string,invitedBy:string }),
   workspace_meta: object(['_id'], { _id:string,counters:{bsonType:'object'},disabledChecks:{bsonType:'object'} }),
@@ -50,7 +50,7 @@ export const collectionIndexes = {
   settings:[{key:{tenantId:1},options:{unique:true}}],
   reports:[{key:{id:1},options:{unique:true}},{key:{tenantId:1,generatedAt:-1}}],
   verifications:[{key:{email:1},options:{unique:true}}],
-  reset_tokens:[{key:{token:1},options:{unique:true}},{key:{email:1,used:1}}],
+  reset_tokens:[{key:{token:1},options:{unique:true}},{key:{email:1,used:1}},{key:{expiresAt:1}}],
   sessions:[{key:{id:1},options:{unique:true}},{key:{userId:1,expiresAt:1}},{key:{expiresAt:1}}],
   invitations:[{key:{id:1},options:{unique:true}},{key:{tokenHash:1},options:{unique:true}},{key:{tenantId:1,email:1,usedAt:1}}],
 };

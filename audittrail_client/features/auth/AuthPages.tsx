@@ -200,7 +200,7 @@ export function VerifyEmailPage() {
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ token: string | null } | null>(null);
+  const [result, setResult] = useState<{ requested: true } | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,14 +215,7 @@ export function ForgotPasswordPage() {
       <AuthHeading title="Reset your password" body="Enter the email you sign in with. We'll create a one-time reset link that works for 30 minutes." />
       {result ? (
         <div className="flex flex-col gap-4">
-          {result.token ? (
-            <Callout tone="success" title="Reset link ready">
-              <p>Open the link below on this device to choose a new password.</p>
-              <div className="mt-3"><ButtonLink href={`/reset-password?token=${result.token}`} variant="primary" icon="arrow-right">Open reset link</ButtonLink></div>
-            </Callout>
-          ) : (
-            <Callout tone="info" title="Check the address">No active account uses {email}. Check for typos or ask your workspace owner for an invitation.</Callout>
-          )}
+          <Callout tone="info" title="Check your inbox">If an active account uses that address, a one-time reset link will arrive by email. It expires in 30 minutes.</Callout>
           <Link href="/sign-in" className="text-center text-[13px]">Back to sign in</Link>
         </div>
       ) : (
@@ -242,12 +235,11 @@ export function ResetPasswordPage() {
   const token = params.get("token") ?? "";
   const { push } = useToast();
   const [state, setState] = useState<"checking" | "valid" | "invalid">("checking");
-  const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
   const [errors, setErrors] = useState<{ pw?: string; confirm?: string; form?: string }>({});
   const [busy, setBusy] = useState(false);
-  useEffect(() => { authApi.checkReset(token).then((r) => { setEmail(r.data.email); setState("valid"); }).catch(() => setState("invalid")); }, [token]);
+  useEffect(() => { authApi.checkReset(token).then(() => setState("valid")).catch(() => setState("invalid")); }, [token]);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: typeof errors = {};
@@ -262,7 +254,7 @@ export function ResetPasswordPage() {
   };
   return (
     <AuthLayout>
-      <AuthHeading title="Choose a new password" body={state === "valid" ? <>For <b>{email}</b></> : undefined} />
+      <AuthHeading title="Choose a new password" body={state === "valid" ? "Your reset link is valid. Choose a new password below." : undefined} />
       {state === "checking" && <p className="text-sm text-ink-500" role="status">Checking your link…</p>}
       {state === "invalid" && (
         <div className="flex flex-col gap-4">

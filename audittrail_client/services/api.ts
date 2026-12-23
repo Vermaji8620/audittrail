@@ -112,35 +112,11 @@ export const authApi = {
     return item({ needsOnboarding: !tenantId });
   }),
   /** POST /v1/auth/password-resets */
-  requestReset: (email: string) => request("POST", "/v1/auth/password-resets", () => {
-    const e = email.trim().toLowerCase();
-    if (!validEmail(e)) throw new HttpError(422, "validation_failed", "Enter a valid email.", { email: "Enter a valid email." });
-    const u = getDb().users.find((x) => x.email.toLowerCase() === e && x.status === "active");
-    // Always respond the same way so account existence isn't revealed; a token exists only for real accounts.
-    let token: string | null = null;
-    if (u) {
-      token = hex(rng(Date.now()), 32);
-      commit((d) => { d.resetTokens.push({ email: e, token: token!, expiresAt: new Date(Date.now() + 30 * 60000).toISOString(), used: false }); });
-    }
-    return item({ token });
-  }),
+  requestReset: (email: string) => httpRequest<ReturnType<typeof item<{ requested: true }>>>("POST", "/v1/auth/password-resets", { email: email.trim().toLowerCase() }),
   /** GET /v1/auth/password-resets/:token */
-  checkReset: (token: string) => request("GET", `/v1/auth/password-resets/${token}`, () => {
-    const t = getDb().resetTokens.find((x) => x.token === token);
-    if (!t || t.used || Date.parse(t.expiresAt) < Date.now()) throw new HttpError(410, "invalid_token", "This reset link is invalid or has expired.");
-    return item({ email: t.email });
-  }),
+  checkReset: (token: string) => httpRequest<ReturnType<typeof item<{ valid: true }>>>("GET", `/v1/auth/password-resets/${encodeURIComponent(token)}`),
   /** POST /v1/auth/password-resets/:token */
-  resetPassword: (token: string, password: string) => request("POST", `/v1/auth/password-resets/${token}`, () => {
-    const db = getDb();
-    const t = db.resetTokens.find((x) => x.token === token);
-    if (!t || t.used || Date.parse(t.expiresAt) < Date.now()) throw new HttpError(410, "invalid_token", "This reset link is invalid or has expired.");
-    if (passwordRules(password).some((r) => !r.ok)) throw new HttpError(422, "validation_failed", "Password doesn't meet every rule.", { password: "Password doesn't meet every rule." });
-    const u = db.users.find((x) => x.email === t.email)!;
-    commit((d) => { d.users.find((x) => x.id === u.id)!.password = password; d.resetTokens.find((x) => x.token === token)!.used = true; },
-      u.memberships[0] ? { tenantId: u.memberships[0].tenantId, actorId: u.id, action: "user.password_reset", entity: u.id, summary: `${u.name} reset their password.` } : undefined);
-    return item({ ok: true });
-  }),
+  resetPassword: (token: string, password: string) => httpRequest<ReturnType<typeof item<{ ok: true }>>>("POST", `/v1/auth/password-resets/${encodeURIComponent(token)}`, { password }),
   quickAccounts: () => httpRequest<ReturnType<typeof item<{ role: Role; name: string; email: string; title: string }[]>>>("GET", "/v1/auth/quick-access"),
 };
 
@@ -760,31 +736,14 @@ export const reportsApi = {
 // ---------------------------------------------------------------- users & settings
 export const usersApi = {
   /** GET /v1/users */
-  list: () => request("GET", "/v1/users", () => {
-    const c = ctx(); need(c, "users.manage");
-    return list(c.db.users.filter((u) => u.memberships.some((m) => m.tenantId === c.tenantId)).map((u) => ({ id: u.id, name: u.name, email: u.email, title: u.title, status: u.status, lastActiveAt: u.lastActiveAt, role: u.memberships.find((m) => m.tenantId === c.tenantId)!.role, auditorFirm: u.auditorFirm, isSelf: u.id === c.user.id })));
-  }),
+  list: () => httpRequest<ApiList<{ id: string; name: string; email: string; title: string; status: string; lastActiveAt?: string; role: Role; auditorFirm?: string; isSelf: boolean }>>("GET", "/v1/users"),
   /** POST /v1/users/invitations */
   invite: async (input: { email: string; role: Role; name?: string }) => {
     const result = await httpRequest<ReturnType<typeof item<{ email: string; role: Role; expiresAt: string }>>>("POST", "/v1/users/invitations", { email: input.email.trim().toLowerCase(), role: input.role });
     return item({ ...result.data, inviteLink: null, addedExisting: false });
   },
   /** PATCH /v1/users/:id */
-  update: (id: string, patch: { role?: Role; status?: "active" | "deactivated" }) => request("PATCH", `/v1/users/${id}`, () => {
-    const c = ctx(); need(c, "users.manage");
-    const u = c.db.users.find((x) => x.id === id && x.memberships.some((m) => m.tenantId === c.tenantId));
-    if (!u) notFound("User");
-    if (id === c.user.id) throw new HttpError(409, "self", "You can't change your own role or status.");
-    const owners = c.db.users.filter((x) => x.status === "active" && x.memberships.some((m) => m.tenantId === c.tenantId && m.role === "owner"));
-    const isOwner = u.memberships.find((m) => m.tenantId === c.tenantId)!.role === "owner";
-    if (isOwner && owners.length <= 1 && (patch.role && patch.role !== "owner" || patch.status === "deactivated")) throw new HttpError(409, "last_owner", "Every workspace needs at least one active owner.");
-    commit((d) => {
-      const x = d.users.find((y) => y.id === id)!;
-      if (patch.role) x.memberships.find((m) => m.tenantId === c.tenantId)!.role = patch.role;
-      if (patch.status) x.status = patch.status;
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: patch.role ? "user.role_changed" : "user.status_changed", entity: id, summary: patch.role ? `Changed ${u.name}'s role to ${ROLE_LABEL[patch.role]}.` : `${patch.status === "deactivated" ? "Deactivated" : "Reactivated"} ${u.name}.` });
-    return item({ ok: true });
-  }),
+  update: (id: string, patch: { role?: Role; status?: "active" | "deactivated" }) => httpRequest<ReturnType<typeof item<{ ok: true }>>>("PATCH", `/v1/users/${encodeURIComponent(id)}`, patch),
 };
 
 export const settingsApi = {
