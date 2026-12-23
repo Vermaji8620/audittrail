@@ -11,7 +11,7 @@ import { Menu, Modal, useToast } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
 import { NAV, SEGMENT_LABEL } from "./nav";
 import { canOpen, ROLE_LABEL, ROLES } from "@/lib/permissions";
-import { authApi, meApi, notificationsApi, processScans } from "@/services/api";
+import { authApi, meApi, notificationsApi } from "@/services/api";
 import { useQuery } from "@/hooks/useApi";
 import { monthPeriod } from "@/lib/engine";
 import { fmtRelative } from "@/utils/format";
@@ -30,7 +30,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => { setMobileOpen(false); }, [pathname]);
 
   // scan workers run in the browser in this build
-  useEffect(() => { const t = setInterval(() => processScans(), 1000); return () => clearInterval(t); }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -74,12 +73,12 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
   const pathname = usePathname();
-  const { role, tenant, tenants } = useApp();
+  const { role, tenant, tenants, switchOrganization } = useApp();
   const router = useRouter();
   const { push } = useToast();
   const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => canOpen(role, i.href)) })).filter((g) => g.items.length);
   const switchTenant = async (id: string) => {
-    try { await meApi.switchTenant(id); router.push(role === "auditor" ? "/audits" : "/dashboard"); push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` }); }
+    try { const nextRole = await switchOrganization(id); router.push(nextRole === "auditor" ? "/audits" : "/dashboard"); push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` }); }
     catch { push({ tone: "error", title: "Couldn't switch organization" }); }
   };
   return (

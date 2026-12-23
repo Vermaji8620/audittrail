@@ -50,7 +50,7 @@ export function EvidencePage() {
     { id: "actions", header: "", enableSorting: false, enableHiding: false, cell: ({ row }) => (
       <span className="flex justify-end gap-1">
         <Button size="sm" variant="ghost" icon="download" aria-label={`Download record for ${row.original.id}`} onClick={() => downloadText(`${row.original.id}-${fileSafe(row.original.title).slice(0, 40)}.json`, JSON.stringify({ id: row.original.id, title: row.original.title, type: KIND[row.original.kind], controls: row.original.controlRefs, collectedAt: row.original.collectedAt, periodStart: row.original.periodStart, periodEnd: row.original.periodEnd, sha256: row.original.sha256, fileName: row.original.fileName, collectedBy: row.original.collectorName, description: row.original.description }, null, 2), "application/json")} />
-        {can(role, "evidence.add") && row.original.kind === "manual" && <Button size="sm" variant="ghost" icon="trash" aria-label={`Remove ${row.original.id}`} onClick={() => setRemoving(row.original)} />}
+        {can(role, "evidence.remove") && row.original.kind === "manual" && <Button size="sm" variant="ghost" icon="trash" aria-label={`Remove ${row.original.id}`} onClick={() => setRemoving(row.original)} />}
       </span>
     ) },
   ], [role]);

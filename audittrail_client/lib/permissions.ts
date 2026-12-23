@@ -1,22 +1,22 @@
 import type { Role } from "../types";
 
 export type Action =
-  | "dashboard.view" | "findings.view" | "frameworks.view"
+  | "dashboard.view" | "accounts.read" | "accounts.read_own" | "scans.read" | "scans.read_own" | "findings.view" | "findings.view_own" | "frameworks.view" | "checks.view"
   | "accounts.manage" | "scans.run" | "scans.run_own" | "checks.configure"
   | "findings.assign" | "findings.status" | "findings.status_own"
   | "remediation.generate" | "remediation.generate_own" | "remediation.apply" | "remediation.apply_own"
   | "exceptions.request" | "exceptions.request_own" | "exceptions.decide"
-  | "evidence.add" | "packages.manage" | "packages.share" | "packages.view" | "packages.view_shared"
+  | "evidence.read" | "evidence.read_own" | "evidence.read_shared" | "evidence.add" | "evidence.remove" | "packages.manage" | "packages.share" | "packages.view" | "packages.view_shared"
   | "reports.export" | "reports.export_shared" | "reports.finalize"
   | "users.manage" | "settings.manage" | "activity.view" | "view_as";
 
 const M: Record<Role, Action[]> = {
-  owner: ["dashboard.view", "findings.view", "frameworks.view", "accounts.manage", "scans.run", "checks.configure", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "exceptions.decide", "evidence.add", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "users.manage", "settings.manage", "activity.view", "view_as"],
-  compliance_manager: ["dashboard.view", "findings.view", "frameworks.view", "scans.run", "findings.assign", "findings.status", "exceptions.request", "exceptions.decide", "evidence.add", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "activity.view"],
-  security_engineer: ["dashboard.view", "findings.view", "frameworks.view", "accounts.manage", "scans.run", "checks.configure", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "evidence.add", "packages.view", "reports.export", "activity.view"],
-  cloud_engineer: ["dashboard.view", "findings.view", "frameworks.view", "scans.run_own", "findings.status_own", "remediation.generate_own", "remediation.apply_own", "exceptions.request_own"],
-  auditor: ["packages.view_shared", "reports.export_shared"],
-  viewer: ["dashboard.view", "findings.view", "frameworks.view", "packages.view", "reports.export", "activity.view"],
+  owner: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "accounts.manage", "scans.run", "checks.configure", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.add", "evidence.remove", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "users.manage", "settings.manage", "activity.view", "view_as"],
+  compliance_manager: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.add", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "activity.view"],
+  security_engineer: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "scans.run", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "evidence.read", "evidence.add", "packages.view", "reports.export", "activity.view"],
+  cloud_engineer: ["accounts.read_own", "scans.read_own", "findings.view_own", "frameworks.view", "checks.view", "scans.run_own", "findings.status_own", "remediation.generate_own", "remediation.apply_own", "exceptions.request_own", "evidence.read_own", "evidence.add"],
+  auditor: ["evidence.read_shared", "packages.view_shared", "reports.export_shared"],
+  viewer: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "evidence.read", "evidence.add", "packages.view", "reports.export", "activity.view"],
 };
 
 export function can(role: Role | undefined, action: Action): boolean {
@@ -40,16 +40,16 @@ export const ROLE_LABEL: Record<Role, string> = {
 export const ROLE_DESC: Record<Role, string> = {
   owner: "Full access, including users, settings and workspace data.",
   compliance_manager: "Owns frameworks, audits, exceptions and evidence packages.",
-  security_engineer: "Connects accounts, runs scans, triages and remediates findings.",
-  cloud_engineer: "Fixes findings assigned to them and in the accounts they own.",
+  security_engineer: "Runs scans, investigates findings and verifies simulated fixes.",
+  cloud_engineer: "Updates assigned findings, scans owned or assigned accounts and submits sample evidence.",
   auditor: "Read-only access to evidence packages shared with them.",
-  viewer: "Read-only access to posture, findings and reports.",
+  viewer: "Views posture, findings and reports, and can submit sample evidence.",
 };
 export const ROLES: Role[] = ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "auditor", "viewer"];
 
 /** Route-level access: which roles can open which top-level module. */
 export const ROUTE_ACCESS: Record<string, Role[]> = {
-  "/dashboard": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
+  "/dashboard": ["owner", "compliance_manager", "security_engineer", "viewer"],
   "/accounts": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/scans": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/findings": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
@@ -57,7 +57,7 @@ export const ROUTE_ACCESS: Record<string, Role[]> = {
   "/checks": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/frameworks": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/exceptions": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
-  "/evidence": ["owner", "compliance_manager", "security_engineer", "viewer"],
+  "/evidence": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "auditor", "viewer"],
   "/audits": ["owner", "compliance_manager", "security_engineer", "auditor", "viewer"],
   "/reports": ["owner", "compliance_manager", "security_engineer", "auditor", "viewer"],
   "/activity": ["owner", "compliance_manager", "security_engineer", "viewer"],
@@ -72,4 +72,4 @@ export function canOpen(role: Role | undefined, pathname: string) {
   const allowed = ROUTE_ACCESS[base];
   return allowed ? allowed.includes(role) : true;
 }
-export function homeFor(role: Role) { return role === "auditor" ? "/audits" : "/dashboard"; }
+export function homeFor(role: Role) { return role === "auditor" ? "/audits" : role === "cloud_engineer" ? "/findings" : "/dashboard"; }

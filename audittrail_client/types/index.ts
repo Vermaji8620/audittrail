@@ -277,6 +277,7 @@ export interface Session {
   tenantId: string;
   issuedAt: string;
   lastActivityAt: string;
+  role?: Role;
   viewAsRole?: Role;
 }
 
