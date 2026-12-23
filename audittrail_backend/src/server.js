@@ -1,10 +1,10 @@
 import express from 'express';
 import cors from 'cors';
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEMO_SCAN_RULES } from './demo-rules.js';
 import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS } from './catalog.js';
-import { closeRepositories, connectRepositories, findMany, findOne, insert, nextId, replace, update, updateMany } from './repositories.js';
+import { closeRepositories, connectRepositories, findMany, findOne, findRateLimit, incrementRateLimit, insert, nextId, replace, update, updateMany } from './repositories.js';
 
 const app=express();
 app.disable('x-powered-by');
@@ -21,6 +21,17 @@ const cookieName=process.env.NODE_ENV==='production'?'__Host-audittrail_session'
 const production=process.env.NODE_ENV==='production';
 const cookieOptions={httpOnly:true,secure:production,sameSite:production?'none':'lax',path:'/',maxAge:8*60*60*1000};
 const tokenHash=token=>createHash('sha256').update(token).digest('hex');
+const rateLimitIdentity=value=>createHmac('sha256',process.env.RATE_LIMIT_SECRET||process.env.MONGODB_URI).update(String(value)).digest('hex');
+const clientIp=req=>String(req.get('x-vercel-forwarded-for')||req.get('x-forwarded-for')||req.ip||'unknown').split(',')[0].trim().slice(0,128)||'unknown';
+const rateWindow=(scope,subject,windowMs,limit)=>{const current=Date.now(),windowStart=Math.floor(current/windowMs)*windowMs;return {id:`${scope}:${rateLimitIdentity(subject)}:${windowStart}`,limit,expiresAt:new Date(windowStart+windowMs),retryAt:windowStart+windowMs};};
+async function isRateLimited(res,rules){
+  let retryAt=0;
+  for(const rule of rules){const doc=await findRateLimit(rule.id);if((doc?.count||0)>=rule.limit)retryAt=Math.max(retryAt,rule.retryAt);}
+  if(!retryAt)return false;
+  const retryAfter=Math.max(1,Math.ceil((retryAt-Date.now())/1000));res.set('Retry-After',String(retryAfter));err(res,429,'rate_limited','Too many attempts. Try again later.');return true;
+}
+async function recordRateLimits(rules){for(const rule of rules)await incrementRateLimit(rule.id,rule.expiresAt);}
+function rateLimitedResponse(res,retryAt){const retryAfter=Math.max(1,Math.ceil((retryAt-Date.now())/1000));res.set('Retry-After',String(retryAfter));return err(res,429,'rate_limited','Too many attempts. Try again later.');}
 function cookies(req){return Object.fromEntries(String(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(Boolean).map(x=>{const i=x.indexOf('=');return i<0?[x,'']:[x.slice(0,i),decodeURIComponent(x.slice(i+1))];}));}
 function passwordDigest(password,salt=randomBytes(16).toString('hex')){return `scrypt$${salt}$${scryptSync(password,salt,64).toString('hex')}`;}
 function passwordMatches(user,password){
@@ -72,11 +83,13 @@ app.get('/v1/catalog',(_q,r)=>r.json(item({version:CATALOG_VERSION,frameworks:FR
 app.get('/v1/auth/quick-access',async(_q,r)=>{if(production)return err(r,404,'not_found','Not found.');const users=await findMany('users',{status:'active'});r.json(item(users.filter(u=>u.memberships?.length).map(u=>({role:u.memberships[0].role,name:u.name,email:u.email,title:u.title}))));});
 app.post('/v1/auth/sessions',async(q,r)=>{
   const email=String(q.body.email||'').trim().toLowerCase();
+  const ip=clientIp(q),loginRules=[rateWindow('signin-pair',`${email}\0${ip}`,15*60*1000,5),rateWindow('signin-ip',ip,15*60*1000,30)];
+  if(await isRateLimited(r,loginRules))return;
   const user=await findOne('users',{email});
-  if(!user||!passwordMatches(user,String(q.body.password||'')))return err(r,401,'invalid_credentials','Email or password is incorrect.');
-  if(user.status!=='active'||user.emailVerified===false)return err(r,403,'account_inactive','This account is not active.');
+  if(!user||!passwordMatches(user,String(q.body.password||''))){await recordRateLimits(loginRules);return err(r,401,'invalid_credentials','Email or password is incorrect.');}
+  if(user.status!=='active'||user.emailVerified===false){await recordRateLimits(loginRules);return err(r,403,'account_inactive','This account is not active.');}
   const membership=user.memberships?.[0];
-  if(!membership)return err(r,403,'no_membership','This demo user has no organization membership.');
+  if(!membership){await recordRateLimits(loginRules);return err(r,403,'no_membership','This demo user has no organization membership.');}
   const time=now();
   const raw=randomBytes(32).toString('base64url'),csrfToken=randomBytes(32).toString('base64url');
   const session={id:tokenHash(raw),userId:user.id,tenantId:membership.tenantId,csrfToken,issuedAt:time,lastActivityAt:time,expiresAt:new Date(Date.now()+8*60*60*1000).toISOString()};
@@ -104,6 +117,9 @@ app.delete('/v1/auth/sessions/current',async(q,r)=>{const token=cookies(q)[cooki
 app.post('/v1/auth/password-resets',async(q,r)=>{
   const email=String(q.body.email||'').trim().toLowerCase();
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return err(r,422,'validation_failed','Enter a valid email.',{email:'Enter a valid email.'});
+  const ip=clientIp(q),resetRules=[rateWindow('reset-pair',`${email}\0${ip}`,60*60*1000,3),rateWindow('reset-ip',ip,60*60*1000,10)];
+  if(await isRateLimited(r,resetRules))return;
+  await recordRateLimits(resetRules);
   const user=await findOne('users',{email,status:'active'});
   const base=(process.env.NEXT_PUBLIC_APP_URL||allowedOrigins[0]||'').replace(/\/$/,'');
   if(user&&process.env.RESEND_API_KEY&&process.env.RESEND_FROM_EMAIL&&base){
@@ -128,6 +144,9 @@ app.get('/v1/auth/password-resets/:token',async(q,r)=>{
   r.json(item({valid:true}));
 });
 app.post('/v1/auth/password-resets/:token',async(q,r)=>{
+  const ip=clientIp(q),completeRules=[rateWindow('reset-complete-ip',ip,15*60*1000,10)];
+  if(await isRateLimited(r,completeRules))return;
+  await recordRateLimits(completeRules);
   const token=String(q.params.token||''),password=String(q.body.password||'');
   if(password.length<12||!/[a-z]/.test(password)||!/[A-Z]/.test(password)||!/[0-9]/.test(password)||!/[^A-Za-z0-9]/.test(password))return err(r,422,'validation_failed',"Password doesn't meet every rule.",{password:"Password doesn't meet every rule."});
   const reset=await findOne('resetTokens',{token:tokenHash(token),used:false,expiresAt:{$gt:now()}});
@@ -158,6 +177,9 @@ app.post('/v1/users/invitations',async(q,r)=>{
   if(!can(q.ctx.role,'users.manage'))return deny(r);
   const email=String(q.body.email||'').trim().toLowerCase(),role=String(q.body.role||''),validRoles=['owner','compliance_manager','security_engineer','cloud_engineer','auditor','viewer'];
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!validRoles.includes(role))return err(r,422,'validation_failed','A valid email and role are required.');
+  const ip=clientIp(q),inviteRules=[rateWindow('invite-owner-ip',`${q.ctx.user.id}\0${ip}`,60*60*1000,10)];
+  if(await isRateLimited(r,inviteRules))return;
+  await recordRateLimits(inviteRules);
   const existing=await findOne('users',{email});
   if(existing?.status==='active')return err(r,409,'already_active','An active account already uses this email.');
   if(existing?.memberships?.some(m=>m.tenantId===q.ctx.tenantId))return err(r,409,'already_invited','This person is already a member of the organization.');

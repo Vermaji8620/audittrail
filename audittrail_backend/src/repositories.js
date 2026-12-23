@@ -3,7 +3,7 @@ import { MongoClient } from 'mongodb';
 const collectionNames = {
   organizations:'organizations',users:'users',accounts:'accounts',resources:'resources',scans:'scans',scanResults:'scan_results',findings:'findings',
   remediations:'remediations',exceptions:'exceptions',evidence:'evidence',packages:'packages',auditEvents:'audit_events',
-  notifications:'notifications',settings:'settings',reports:'reports',verifications:'verifications',resetTokens:'reset_tokens',sessions:'sessions',invitations:'invitations',meta:'workspace_meta',
+  notifications:'notifications',settings:'settings',reports:'reports',verifications:'verifications',resetTokens:'reset_tokens',rateLimits:'rate_limits',sessions:'sessions',invitations:'invitations',meta:'workspace_meta',
 };
 let client;
 let database;
@@ -18,7 +18,9 @@ export async function connectRepositories() {
     if(!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required.');
     client=new MongoClient(process.env.MONGODB_URI,{serverSelectionTimeoutMS:10000,ignoreUndefined:true});
     await client.connect();
-    database=client.db(process.env.MONGODB_DB_NAME||'audittrail_dev');
+    const connectedDatabase=client.db(process.env.MONGODB_DB_NAME||'audittrail_dev');
+    await connectedDatabase.collection(collectionNames.rateLimits).createIndex({expiresAt:1},{expireAfterSeconds:0,name:'rate_limits_expiry'});
+    database=connectedDatabase;
   })();
   try{await opening;}catch(error){opening=undefined;throw error;}
 }
@@ -35,6 +37,12 @@ export async function insert(name,doc){const id=keyFor(name,doc);await collectio
 export async function replace(name,doc){const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
 export async function update(name,filter,changes){return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
 export async function updateMany(name,filter,changes){return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
+export async function findRateLimit(id){return collection('rateLimits').findOne({_id:id});}
+export async function incrementRateLimit(id,expiresAt){
+  const target=collection('rateLimits');
+  try{return await target.findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt}},{upsert:true,returnDocument:'after'});}
+  catch(error){if(error?.code!==11000)throw error;await target.updateOne({_id:id},{$inc:{count:1}});return target.findOne({_id:id});}
+}
 export async function remove(name,filter){return collection(name).deleteOne(filter);}
 const idCollections={SCN:'scans',FND:'findings',REM:'remediations',EXC:'exceptions',EVD:'evidence',AUD:'packages',LOG:'auditEvents',NTF:'notifications',RPT:'reports'};
 export async function nextId(prefix){

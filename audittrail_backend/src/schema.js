@@ -30,6 +30,7 @@ export const documentSchemas = {
   reset_tokens: object(['email','token','expiresAt','used'], { email:string,token:string,expiresAt:string,used:{bsonType:'bool'},createdAt:string,usedAt:string }),
   sessions: object(['id','userId','tenantId','csrfToken','issuedAt','lastActivityAt','expiresAt'], { ...idProps,userId:string,tenantId:string,csrfToken:string,issuedAt:string,lastActivityAt:string,expiresAt:string,revokedAt:string }),
   invitations: object(['id','email','tenantId','role','tokenHash','expiresAt','createdAt'], { ...idProps,email:string,tenantId:string,role:string,tokenHash:string,expiresAt:string,createdAt:string,usedAt:string,invitedBy:string }),
+  rate_limits: object(['_id','count','expiresAt'], { _id:string,count:{bsonType:['int','long']},expiresAt:{bsonType:'date'} }),
   workspace_meta: object(['_id'], { _id:string,counters:{bsonType:'object'},disabledChecks:{bsonType:'object'} }),
 };
 
@@ -53,6 +54,7 @@ export const collectionIndexes = {
   reset_tokens:[{key:{token:1},options:{unique:true}},{key:{email:1,used:1}},{key:{expiresAt:1}}],
   sessions:[{key:{id:1},options:{unique:true}},{key:{userId:1,expiresAt:1}},{key:{expiresAt:1}}],
   invitations:[{key:{id:1},options:{unique:true}},{key:{tokenHash:1},options:{unique:true}},{key:{tenantId:1,email:1,usedAt:1}}],
+  rate_limits:[{key:{expiresAt:1},options:{expireAfterSeconds:0,name:'rate_limits_expiry'}}],
 };
 
 export const stateCollections = {
