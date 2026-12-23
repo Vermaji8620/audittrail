@@ -35,10 +35,21 @@ export async function insert(name,doc){const id=keyFor(name,doc);await collectio
 export async function replace(name,doc){const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
 export async function update(name,filter,changes){return collection(name).updateOne(filter,{$set:changes});}
 export async function remove(name,filter){return collection(name).deleteOne(filter);}
+const idCollections={SCN:'scans',FND:'findings',REM:'remediations',EXC:'exceptions',EVD:'evidence',AUD:'packages',LOG:'auditEvents',NTF:'notifications',RPT:'reports'};
 export async function nextId(prefix){
-  const result=await collection('meta').findOneAndUpdate({_id:'counters'},{$inc:{[`value.${prefix}`]:1}},{upsert:true,returnDocument:'after'});
-  // MongoDB Node driver 6 returns the document directly unless metadata is requested.
-  const value=result?.[prefix]??result?.value?.[prefix]??1;
-  return `${prefix}-${String(value).padStart(4,'0')}`;
+  const entityName=idCollections[prefix];
+  if(!entityName)throw new Error(`Unknown ID prefix: ${prefix}`);
+  const counters=collection('meta');
+  while(true){
+    const result=await counters.findOneAndUpdate({_id:'counters'},{$inc:{[`value.${prefix}`]:1}},{upsert:true,returnDocument:'after'});
+    // MongoDB driver versions may return the document directly or wrap it in a result.
+    const document=result?.value?._id?result.value:result;
+    const value=document?.value?.[prefix];
+    if(!Number.isSafeInteger(value)||value<1)throw new Error(`Could not allocate an ID for ${prefix}.`);
+    const id=`${prefix}-${String(value).padStart(4,'0')}`;
+    // A stale counter can point at IDs already present from a prior seed or deployment.
+    // The atomic counter keeps concurrent allocations distinct; skip any occupied IDs.
+    if(!await collection(entityName).findOne({_id:id},{projection:{_id:1}}))return id;
+  }
 }
 export async function closeRepositories(){if(client)await client.close();client=undefined;database=undefined;opening=undefined;}

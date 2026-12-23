@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ApiError } from "@/types";
 import { getVersion, subscribe } from "@/services/db";
-import { isApiError } from "@/services/http";
+import { API_DATA_CHANGED_EVENT, isApiError } from "@/services/http";
 
 /** Subscribes to workspace changes so every screen re-reads after any store action. */
 export function useDataVersion() {
@@ -35,6 +35,11 @@ export function useQuery<T>(key: unknown[], fn: () => Promise<T>, opts: { enable
 
   // refetch on key change immediately, on data change debounced
   useEffect(() => { if (enabled) run(); }, [enabled, run]);
+  useEffect(() => {
+    if (!enabled) return;
+    window.addEventListener(API_DATA_CHANGED_EVENT, run);
+    return () => window.removeEventListener(API_DATA_CHANGED_EVENT, run);
+  }, [enabled, run]);
   const firstVersion = useRef(version);
   useEffect(() => {
     if (!enabled || version === firstVersion.current) return;

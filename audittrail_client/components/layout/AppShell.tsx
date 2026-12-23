@@ -11,7 +11,7 @@ import { Menu, Modal, useToast } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
 import { NAV, SEGMENT_LABEL } from "./nav";
 import { canOpen, ROLE_LABEL, ROLES } from "@/lib/permissions";
-import { authApi, meApi, notificationsApi, processScans } from "@/services/api";
+import { authApi, meApi, notificationsApi } from "@/services/api";
 import { useQuery } from "@/hooks/useApi";
 import { monthPeriod } from "@/lib/engine";
 import { fmtRelative } from "@/utils/format";
@@ -30,7 +30,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => { setMobileOpen(false); }, [pathname]);
 
   // scan workers run in the browser in this build
-  useEffect(() => { const t = setInterval(() => processScans(), 1000); return () => clearInterval(t); }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

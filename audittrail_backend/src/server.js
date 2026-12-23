@@ -74,15 +74,18 @@ app.post('/v1/me/tenant',(q,r)=>{
 
 app.get('/v1/accounts',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);
-  const [accounts,users,findings,resources]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users'),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q))]);
-  r.json(list(accounts.map(a=>({...a,ownerName:users.find(u=>u.id===a.ownerId)?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&f.status!=='resolved').length}))));
+  const [accounts,users,findings,resources,exceptions]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users'),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('exceptions',tenantFilter(q))]);
+  const open=f=>!['resolved','risk_accepted'].includes(f.status)&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
+  r.json(list(accounts.map(a=>({...a,ownerName:users.find(u=>u.id===a.ownerId)?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&open(f)).length}))));
 });
 app.get('/v1/accounts/:id',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const account=await findOne('accounts',scoped(q,{id:q.params.id}));
   if(!account)return err(r,404,'not_found','Account was not found.');
-  const [resources,scans,findings,users]=await Promise.all([findMany('resources',scoped(q,{accountId:account.id})),findMany('scans',scoped(q,{accountId:account.id})),findMany('findings',scoped(q,{accountId:account.id})),findMany('users')]);
-  r.json(item({account:{...account,ownerName:users.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&f.status!=='resolved').length})),scans,openFindings:findings.filter(f=>f.status!=='resolved').length,owners:users.map(u=>({id:u.id,name:u.name}))}));
+  const [resources,scans,findings,users,exceptions]=await Promise.all([findMany('resources',scoped(q,{accountId:account.id})),findMany('scans',scoped(q,{accountId:account.id})),findMany('findings',scoped(q,{accountId:account.id})),findMany('users'),findMany('exceptions',tenantFilter(q))]);
+  const open=f=>f.status!=='resolved'&&f.status!=='risk_accepted'&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
+  const members=users.filter(u=>u.status==='active'&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId));
+  r.json(item({account:{...account,ownerName:members.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&open(f)).length})),scans:scans.slice(0,30),openFindings:findings.filter(open).length,owners:members.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name}))}));
 });
 
 app.post('/v1/accounts/:id/scans',async(q,r)=>{
@@ -138,9 +141,28 @@ app.get('/v1/scans/:id/results',async(q,r)=>{if(!can(q.ctx.role,'dashboard.view'
 
 app.get('/v1/findings',async(q,r)=>{
   if(!can(q.ctx.role,'findings.view'))return deny(r);
-  const [findings,accounts,users,resources]=await Promise.all([findMany('findings',tenantFilter(q),{sort:{firstSeen:-1}}),findMany('accounts',tenantFilter(q)),findMany('users'),findMany('resources',tenantFilter(q))]);
-  const rows=findings.map(f=>{const rule=CHECKS.find(x=>x.id===f.checkId),account=accounts.find(x=>x.id===f.accountId);const due=Date.parse(f.firstSeen)+(rule?.severity==='critical'?7:rule?.severity==='high'?30:90)*86400000;return {...f,history:[],checkTitle:rule?.title||f.checkId,provider:account?.provider||rule?.provider||'aws',service:rule?.service||'Cloud configuration',resourceName:resources.find(x=>x.id===f.resourceId)?.name||f.resourceId||account?.name||f.accountId,resourceType:rule?.resourceType||'Cloud resource',assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(f.dueOverride||due).toISOString(),overdue:f.status!=='resolved'&&due<Date.now(),open:f.status!=='resolved'&&f.status!=='risk_accepted'};});
+  const [findings,accounts,users,resources,settings,exceptions]=await Promise.all([findMany('findings',tenantFilter(q),{sort:{firstSeen:-1}}),findMany('accounts',tenantFilter(q)),findMany('users'),findMany('resources',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q))]);
+  const accountMap=new Map(accounts.map(x=>[x.id,x]));
+  const isOpen=f=>f.status!=='resolved'&&f.status!=='risk_accepted'&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
+  const rows=findings.filter(f=>{const account=accountMap.get(f.accountId),check=CHECKS.find(c=>c.id===f.checkId);return Boolean(account&&check&&account.provider===check.provider);}).map(f=>{const rule=CHECKS.find(x=>x.id===f.checkId),account=accountMap.get(f.accountId);const sla=settings?.sla||{critical:7,high:30,medium:90,low:180};const due=Date.parse(f.dueOverride||f.firstSeen)+((f.dueOverride?0:sla[f.severity]||90)*86400000);const open=isOpen(f);return {...f,history:[],checkTitle:rule?.title||f.checkId,provider:account?.provider||rule?.provider||'aws',service:rule?.service||'Cloud configuration',resourceName:resources.find(x=>x.id===f.resourceId)?.name||f.resourceId||account?.name||f.accountId,resourceType:rule?.resourceType||'Cloud resource',accountName:account?.name||f.accountId,assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(due).toISOString(),overdue:open&&due<Date.now(),open};});
   r.json(list(rows));
+});
+app.get('/v1/findings/:id',async(q,r)=>{
+  if(!can(q.ctx.role,'findings.view'))return deny(r);
+  const finding=await findOne('findings',scoped(q,{id:q.params.id}));
+  if(!finding)return err(r,404,'not_found','Finding was not found.');
+  const [account,resource,users,exceptions,remediations,organization,settings]=await Promise.all([findOne('accounts',scoped(q,{id:finding.accountId})),findOne('resources',scoped(q,{id:finding.resourceId})),findMany('users'),findMany('exceptions',tenantFilter(q)),findMany('remediations',tenantFilter(q)),findOne('organizations',{id:q.ctx.tenantId}),findOne('settings',{tenantId:q.ctx.tenantId})]);
+  if(!account||!resource)return err(r,404,'not_found','Finding resources were not found.');
+  const check=CHECKS.find(c=>c.id===finding.checkId);
+  if(!check)return err(r,404,'not_found','Finding check was not found.');
+  const sla=settings?.sla||{critical:7,high:30,medium:90,low:180};
+  const due=Date.parse(finding.dueOverride||finding.firstSeen)+(finding.dueOverride?0:(sla[finding.severity]||90)*86400000);
+  const exception=exceptions.find(e=>e.id===finding.exceptionId)||exceptions.find(e=>e.findingIds?.includes(finding.id)&&e.status==='approved'&&Date.parse(e.expiresAt)>Date.now());
+  const memberUsers=users.filter(u=>u.status==='active'&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId));
+  const owns=finding.assigneeId===q.ctx.user.id||account.ownerId===q.ctx.user.id;
+  const history=(finding.history||[]).map(h=>({...h,byName:users.find(u=>u.id===h.by)?.name||h.by}));
+  const remediation=remediations.find(x=>x.id===finding.remediationId);
+  r.json(item({finding:{...finding,assigneeName:users.find(u=>u.id===finding.assigneeId)?.name,history,checkTitle:check.title,provider:account.provider,service:check.service,resourceName:resource.name,resourceType:resource.type,accountName:account.name,due:new Date(due).toISOString(),overdue:!['resolved','risk_accepted'].includes(finding.status)&&due<Date.now(),open:!['resolved','risk_accepted'].includes(finding.status)&&!exception},check,resource,account,controls:CONTROLS.filter(c=>c.checkIds.includes(check.id)&&organization.frameworks.includes(c.framework)),exception,remediation,assignees:memberUsers.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name})),owns}));
 });
 app.patch('/v1/findings',async(q,r)=>{
   if(!can(q.ctx.role,'findings.assign')&&!can(q.ctx.role,'findings.status')&&!can(q.ctx.role,'findings.status_own'))return deny(r);
@@ -204,12 +226,49 @@ app.post('/v1/evidence',async(q,r)=>{
 });
 app.get('/v1/dashboard',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);
-  const [findings,scans,accounts]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q))]);
-  const open=findings.filter(f=>f.status!=='resolved'&&f.status!=='risk_accepted');
-  const latest= [...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt))[0];
-  const summary=latest?.resultSummary||{passed:0,failed:0,pending:0,excluded:0};
-  const eligible=summary.passed+summary.failed;
-  r.json(item({score:eligible?Math.round(summary.passed/eligible*100):0,checks:{...summary,total:summary.passed+summary.failed+summary.pending+summary.excluded},findings:open,scans,accounts,latestScanId:latest?.id}));
+  const [findings,scans,accounts,resources,evidence,packages,settings,exceptions,organization]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q)),findOne('organizations',{id:q.ctx.tenantId})]);
+  const nowMs=Date.now();
+  const match=String(q.query.period||'').match(/^(\d{4})-(\d{2})$/);
+  const year=match?Number(match[1]):new Date().getFullYear(),month=match?Number(match[2]):new Date().getMonth()+1;
+  const start=new Date(year,month-1,1).getTime(),end=Math.min(new Date(year,month,1).getTime()-1,nowMs);
+  const period={key:`${year}-${String(month).padStart(2,'0')}`,label:new Date(year,month-1,1).toLocaleString('en-US',{month:'long',year:'numeric'}),start,end};
+  const activeException=(f,at)=>exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.decidedAt||0)<=at&&Date.parse(e.expiresAt)>at);
+  const openAt=at=>findings.filter(f=>Date.parse(f.firstSeen)<=at&&(!f.resolvedAt||Date.parse(f.resolvedAt)>at)&&f.status!=='risk_accepted'&&!activeException(f,at));
+  const open=openAt(end);
+  const severity={critical:0,high:0,medium:0,low:0};for(const f of open)if(Object.hasOwn(severity,f.severity))severity[f.severity]++;
+  const sla=settings?.sla||{critical:7,high:30,medium:90,low:180};
+  const overdueAt=at=>openAt(at).filter(f=>Date.parse(f.dueOverride||f.firstSeen)+(f.dueOverride?0:(sla[f.severity]||90)*86400000)<at).length;
+  const overdue=overdueAt(end);
+  const frameworks=organization?.frameworks||[];
+  const scoreAt=(framework,at=end)=>{
+    const controls=CONTROLS.filter(c=>c.framework===framework);
+    const applicable=controls.filter(c=>c.automated!==false&&c.checkIds?.some(id=>{const check=CHECKS.find(x=>x.id===id);return check&&accounts.some(a=>a.provider===check.provider);}));
+    if(!applicable.length)return null;
+    const active=openAt(at);
+    const ratios=applicable.map(c=>{const ids=c.checkIds.filter(id=>{const check=CHECKS.find(x=>x.id===id);return check&&accounts.some(a=>a.provider===check.provider);});const failing=new Set(active.filter(f=>ids.includes(f.checkId)).map(f=>f.checkId));return ids.length?(ids.length-failing.size)/ids.length:0;});
+    return Math.round(ratios.reduce((a,b)=>a+b,0)/ratios.length*1000)/10;
+  };
+  const scores=frameworks.map(framework=>({framework,score:scoreAt(framework),prev:scoreAt(framework,start-1)}));
+  const accountBrief=accounts.map(a=>({id:a.id,name:a.name,provider:a.provider,status:a.status}));
+  const byProvider={};for(const a of accounts)byProvider[a.provider]??={critical:0,high:0,medium:0,low:0};for(const f of open){const a=accounts.find(x=>x.id===f.accountId);if(a&&byProvider[a.provider])byProvider[a.provider][f.severity]++;}
+  const topMap=new Map();for(const f of open){const current=topMap.get(f.checkId)||{count:0,resources:new Set()};current.count++;if(f.resourceId)current.resources.add(f.resourceId);topMap.set(f.checkId,current);}
+  const severityRank={critical:0,high:1,medium:2,low:3};
+  const top=[...topMap.entries()].map(([id,value])=>{const check=CHECKS.find(c=>c.id===id);return check?{check,count:value.count,resources:value.resources.size,controls:CONTROLS.filter(c=>c.checkIds?.includes(id)&&frameworks.includes(c.framework)).slice(0,3).map(c=>c.framework.startsWith('CIS')?`CIS ${c.ref}`:c.ref)}:null;}).filter(Boolean).sort((a,b)=>severityRank[a.check.severity]-severityRank[b.check.severity]||b.count-a.count).slice(0,6);
+  const coverControls=CONTROLS.filter(c=>frameworks.includes(c.framework));
+  const fresh=(ev,at)=>at-Date.parse(ev.collectedAt)<=(ev.kind==='manual'?(settings?.manualFreshnessDays||365):(settings?.automatedFreshnessDays||30))*86400000;
+  let current=0,stale=0,missing=0;for(const c of coverControls){const items=evidence.filter(e=>e.controlIds?.includes(c.id)&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=end);if(!items.length)missing++;else if(items.some(e=>fresh(e,end)))current++;else stale++;}
+  const coverage={pct:coverControls.length?Math.round(current/coverControls.length*1000)/10:0,current,stale,missing,total:coverControls.length};
+  const series=[];for(let i=11;i>=0;i--){const d=new Date(year,month-1-i,1),monthStart=d.getTime(),monthEnd=Math.min(new Date(d.getFullYear(),d.getMonth()+1,1).getTime()-1,nowMs);if(monthStart>nowMs)continue;const pointFindings=findings.filter(f=>Date.parse(f.firstSeen)>=monthStart&&Date.parse(f.firstSeen)<=monthEnd);const pointScores={};for(const fw of frameworks)pointScores[fw]=scoreAt(fw,monthEnd);series.push({key:`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,label:d.toLocaleString('en-US',{month:'short'}),opened:pointFindings.length,resolved:findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=monthStart&&Date.parse(f.resolvedAt)<=monthEnd).length,open:openAt(monthEnd).length,scores:pointScores});}
+  const selectedPackage=packages.filter(p=>p.status!=='closed').sort((a,b)=>String(a.periodEnd).localeCompare(String(b.periodEnd)))[0];
+  let nextPackage=null;if(selectedPackage){const packageControls=CONTROLS.filter(c=>c.framework===selectedPackage.framework&&!selectedPackage.excludedControlIds?.includes(c.id));let covered=0,acknowledged=0;for(const c of packageControls){const items=evidence.filter(e=>e.controlIds?.includes(c.id)&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=Math.min(Date.parse(selectedPackage.periodEnd),nowMs));if(items.some(e=>fresh(e,Math.min(Date.parse(selectedPackage.periodEnd),nowMs))))covered++;else if(selectedPackage.gapNotes?.[c.id])acknowledged++;}nextPackage={...selectedPackage,readiness:{pct:packageControls.length?Math.round(covered/packageControls.length*1000)/10:0,gaps:packageControls.length-covered,acknowledged,total:packageControls.length,covered}};}
+  const previousStart=new Date(year,month-2,1).getTime(),previousEnd=start-1;
+  const resolvedPeriod=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=start&&Date.parse(f.resolvedAt)<=end);
+  const mttr=resolvedPeriod.length?Math.round(resolvedPeriod.reduce((sum,f)=>sum+(Date.parse(f.resolvedAt)-Date.parse(f.firstSeen))/86400000,0)/resolvedPeriod.length*10)/10:null;
+  const priorResolved=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=previousStart&&Date.parse(f.resolvedAt)<=previousEnd);
+  const mttrPrev=priorResolved.length?Math.round(priorResolved.reduce((sum,f)=>sum+(Date.parse(f.resolvedAt)-Date.parse(f.firstSeen))/86400000,0)/priorResolved.length*10)/10:null;
+  const hoursSaved=Math.round(evidence.filter(e=>e.kind!=='manual'&&Date.parse(e.collectedAt)>=start&&Date.parse(e.collectedAt)<=end).length*(settings?.minutesPerEvidenceItem||20)/6)/10;
+  const latest=[...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt))[0];
+  r.json(item({scores,open:open.length,severity,overdue,overduePrev:overdueAt(previousEnd),mttr,mttrPrev,coverage,hoursSaved,accounts:accountBrief,series,top,byProvider,nextPackage,lastScanAt:latest?.finishedAt||latest?.startedAt||null,checksEvaluated:CHECKS.filter(c=>accounts.some(a=>a.provider===c.provider)).length,period}));
 });
 app.post('/v1/workspace/reset',(_q,r)=>err(r,409,'reset_requires_seed_command','Use the reviewed explicit seed workflow; the API does not reset shared demo data.'));
 app.use((error,_q,r,_next)=>{console.error(error);err(r,500,'internal_error','Unexpected server error.');});
