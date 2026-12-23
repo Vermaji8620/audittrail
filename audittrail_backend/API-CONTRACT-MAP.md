@@ -64,3 +64,26 @@ Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-acc
 - Rate-limit counters are shared through MongoDB and expire automatically using a TTL index. Client IPs use Vercel's `x-vercel-forwarded-for` header when available and the socket address locally; the hash secret uses `RATE_LIMIT_SECRET` or the configured MongoDB URI.
 - Local, Preview and Production use the same MongoDB URI/database by design. There is no environment data partition. Session cookies are origin-scoped and secure in Production.
 - Production authentication still needs appropriate sign-in/invitation/password-reset rate limiting before it should be treated as a complete production-auth system.
+
+## Role and route access matrix
+
+The project brief's role labels map to backend roles as follows: Administrator → `owner`; Compliance manager → `compliance_manager`; Security engineer → `security_engineer`; Team member → `cloud_engineer` and `viewer`; Auditor → `auditor`. The two Team member roles have different capability levels: `cloud_engineer` can act only on owned or assigned work, while `viewer` remains read-only apart from submitting sample evidence.
+
+| Existing protected route group | `owner` | `compliance_manager` | `security_engineer` | `cloud_engineer` | `viewer` | `auditor` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `GET /v1/me`, `POST /v1/me/tenant` | Own session and active memberships | Same | Same | Same | Same | Same |
+| `GET /v1/accounts`, `GET /v1/accounts/:id` | Organization-wide read | Organization-wide read | Organization-wide read | Owned accounts or accounts with an active finding assigned to the user | Organization-wide read | Denied |
+| `GET /v1/scans`, scan detail/results | Organization-wide read | Organization-wide read | Organization-wide read | Scans for owned/assigned accounts | Organization-wide read | Denied |
+| `POST /v1/accounts/:id/scans` | Any connected organization account | Denied | Any connected organization account | Owned/assigned account only | Denied | Denied |
+| `GET /v1/findings`, finding detail | Organization-wide read | Organization-wide read | Organization-wide read | Findings assigned to the user or in accounts they own | Organization-wide read | Denied |
+| `PATCH /v1/findings` | Assign, set due date, status/comment | Denied | Assign, set due date, status/comment | Status/comment on owned/assigned findings; cannot assign or change due dates | Denied | Denied |
+| Checks/framework reads | Read and configure checks | Read and configure checks | Read | Read | Read | Denied |
+| Remediation queue, preview, create, applied | Organization-wide | Denied | Organization-wide | Owned/assigned findings only | Denied | Denied |
+| `GET /v1/evidence` | Organization-wide | Organization-wide | Organization-wide | Own submissions only | Organization-wide | Approved evidence tied to audit packages explicitly shared with this auditor |
+| `POST /v1/evidence` | Submit | Submit | Submit | Submit sample evidence | Submit sample evidence | Denied |
+| `GET /v1/dashboard` | Organization-wide | Organization-wide | Organization-wide | Denied | Organization-wide | Denied |
+| User list, invitation, role/status change | Manage memberships; cannot edit self or another owner | Denied | Denied | Denied | Denied | Denied |
+
+All protected records must match the authenticated session's active organization. Cloud engineer ownership/assignment checks use records within that organization. User delegation is owner-only; a user cannot change their own role/status, non-owners cannot manage memberships, and an owner cannot change another owner's role/status. Global account status changes are rejected for users with memberships in multiple organizations because the current schema stores status at account level.
+
+Required policy for routes that do not yet exist (recorded, not implemented here): organization settings and account connections are owner-only; audit/evidence decisions and package management belong to owners and compliance managers; auditors can view/export only approved evidence explicitly shared with them; report export follows owner/compliance/security roles, with auditors limited to shared approved packages; activity is organization-scoped and unavailable to auditors; check configuration is owner/compliance-manager only. Any future delegated membership manager may only manage lower-privilege roles and may not self-promote or alter higher-privilege members. Evidence deletion/removal is owner-only if added and needs a separate authorization decision before implementation.

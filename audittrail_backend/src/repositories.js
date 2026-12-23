@@ -8,10 +8,12 @@ const collectionNames = {
 let client;
 let database;
 let opening;
+let testAdapter;
 const clean = ({_id,...doc}) => doc;
 const keyFor = (name,doc) => name==='verifications'?doc.email:name==='resetTokens'?doc.token:name==='settings'?doc.tenantId:doc.id;
 
 export async function connectRepositories() {
+  if(testAdapter)return;
   if(database) return;
   if(opening) return opening;
   opening=(async()=>{
@@ -31,14 +33,16 @@ function collection(name){
   if(!mapped) throw new Error(`Unknown repository: ${name}`);
   return database.collection(mapped);
 }
-export async function findMany(name,filter={},options={}){return (await collection(name).find(filter,options).toArray()).map(clean);}
-export async function findOne(name,filter){const doc=await collection(name).findOne(filter);return doc?clean(doc):null;}
-export async function insert(name,doc){const id=keyFor(name,doc);await collection(name).insertOne({...doc,_id:id});return doc;}
-export async function replace(name,doc){const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
-export async function update(name,filter,changes){return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
-export async function updateMany(name,filter,changes){return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
-export async function findRateLimit(id){return collection('rateLimits').findOne({_id:id});}
+export function setTestRepositoryAdapter(adapter){if(process.env.NODE_ENV!=='test')throw new Error('Test repositories are available only in NODE_ENV=test.');testAdapter=adapter;}
+export async function findMany(name,filter={},options={}){if(testAdapter)return testAdapter.findMany(name,filter,options);return (await collection(name).find(filter,options).toArray()).map(clean);}
+export async function findOne(name,filter){if(testAdapter)return testAdapter.findOne(name,filter);const doc=await collection(name).findOne(filter);return doc?clean(doc):null;}
+export async function insert(name,doc){if(testAdapter)return testAdapter.insert(name,doc);const id=keyFor(name,doc);await collection(name).insertOne({...doc,_id:id});return doc;}
+export async function replace(name,doc){if(testAdapter)return testAdapter.replace(name,doc);const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
+export async function update(name,filter,changes){if(testAdapter)return testAdapter.update(name,filter,changes);return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
+export async function updateMany(name,filter,changes){if(testAdapter)return testAdapter.updateMany(name,filter,changes);return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
+export async function findRateLimit(id){if(testAdapter)return testAdapter.findOne('rateLimits',{id});return collection('rateLimits').findOne({_id:id});}
 export async function incrementRateLimit(id,expiresAt){
+  if(testAdapter){const existing=await testAdapter.findOne('rateLimits',{id});if(existing){await testAdapter.update('rateLimits',{id},{count:existing.count+1});return testAdapter.findOne('rateLimits',{id});}return testAdapter.insert('rateLimits',{id,count:1,expiresAt});}
   const target=collection('rateLimits');
   try{return await target.findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt}},{upsert:true,returnDocument:'after'});}
   catch(error){if(error?.code!==11000)throw error;await target.updateOne({_id:id},{$inc:{count:1}});return target.findOne({_id:id});}
@@ -46,6 +50,7 @@ export async function incrementRateLimit(id,expiresAt){
 export async function remove(name,filter){return collection(name).deleteOne(filter);}
 const idCollections={SCN:'scans',FND:'findings',REM:'remediations',EXC:'exceptions',EVD:'evidence',AUD:'packages',LOG:'auditEvents',NTF:'notifications',RPT:'reports'};
 export async function nextId(prefix){
+  if(testAdapter)return testAdapter.nextId(prefix);
   const entityName=idCollections[prefix];
   if(!entityName)throw new Error(`Unknown ID prefix: ${prefix}`);
   const counters=collection('meta');
