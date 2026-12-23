@@ -111,8 +111,8 @@ export function UsersPage() {
     e.preventDefault();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) { setFieldErr("Enter a valid email."); return; }
     setFieldErr(null);
-    const r = await run(() => usersApi.invite(form), { success: (x) => x.data.addedExisting ? `${x.data.email} added to this organization` : `Invitation created for ${x.data.email}`, onFieldErrors: (f) => setFieldErr(f.email ?? null) });
-    if (r) { setLink(r.data.addedExisting ? null : `${location.origin}${r.data.inviteLink}`); setForm({ email: "", name: "", role: form.role }); if (r.data.addedExisting) setInvite(false); }
+    const r = await run(() => usersApi.invite(form), { success: (x) => x.data.addedExisting ? `${x.data.email} added to this organization` : `Invitation email sent to ${x.data.email}`, onFieldErrors: (f) => setFieldErr(f.email ?? null) });
+    if (r) { setLink(r.data.inviteLink ? `${location.origin}${r.data.inviteLink}` : null); setForm({ email: "", name: "", role: form.role }); setInvite(false); }
   };
   return (
     <PageTransition>

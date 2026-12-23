@@ -5,7 +5,7 @@ import type {
   Remediation, RemediationFormat, Resource, RiskException, Role, ScanRun, Session, Tenant, TenantSettings, ThemePref, User,
 } from "@/types";
 import { commit, getDb, nextId, resetWorkspace, restoreDefaultRecords } from "./db";
-import { HttpError, httpRequest, item, list, request } from "./http";
+import { HttpError, httpRequest, item, list, request, setCsrfToken } from "./http";
 import { isExpired, readSession, sessionRole, writeSession } from "./session";
 import { can, canOn, ROLE_LABEL, type Action } from "@/lib/permissions";
 import * as E from "@/lib/engine";
@@ -49,15 +49,23 @@ export function passwordRules(pw: string) {
 export const authApi = {
   /** POST /v1/auth/sessions */
   signIn: async (email: string, password: string) => {
-    const result = await httpRequest<ReturnType<typeof item<{ session: Session; needsOnboarding: boolean; role?: Role }>>>("POST", "/v1/auth/sessions", { email, password });
-    writeSession(result.data.session);
+    const result = await httpRequest<ReturnType<typeof item<{ session: Session; csrfToken: string; needsOnboarding: boolean; role?: Role }>>>("POST", "/v1/auth/sessions", { email, password });
+    setCsrfToken(result.data.csrfToken);
+    writeSession({ ...result.data.session, role: result.data.role });
     return result;
   },
   /** DELETE /v1/auth/sessions/current */
   signOut: async () => {
     await httpRequest("DELETE", "/v1/auth/sessions/current");
+    setCsrfToken(null);
     writeSession(null);
     return item({ ok: true });
+  },
+  acceptInvitation: async (input: { token: string; name: string; email: string; password: string }) => {
+    const result = await httpRequest<ReturnType<typeof item<{ session: Session; csrfToken: string; role: Role; needsOnboarding: false }>>>("POST", "/v1/auth/invitations/accept", input);
+    setCsrfToken(result.data.csrfToken);
+    writeSession({ ...result.data.session, role: result.data.role });
+    return result;
   },
   /** POST /v1/auth/users */
   signUp: (input: { name: string; email: string; password: string }) => request("POST", "/v1/auth/users", () => {
@@ -139,7 +147,11 @@ export const authApi = {
 // ---------------------------------------------------------------- me / tenants
 export const meApi = {
   /** GET /v1/me */
-  get: () => httpRequest<ReturnType<typeof item<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role }>>>("GET", "/v1/me"),
+  get: async () => {
+    const result = await httpRequest<ReturnType<typeof item<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role; session: Session; csrfToken: string }>>>("GET", "/v1/me");
+    setCsrfToken(result.data.csrfToken);
+    return result;
+  },
   /** PATCH /v1/me */
   update: (patch: { name?: string; title?: string; theme?: ThemePref; reduceMotion?: boolean }) => request("PATCH", "/v1/me", () => {
     const c = ctx();
@@ -753,18 +765,10 @@ export const usersApi = {
     return list(c.db.users.filter((u) => u.memberships.some((m) => m.tenantId === c.tenantId)).map((u) => ({ id: u.id, name: u.name, email: u.email, title: u.title, status: u.status, lastActiveAt: u.lastActiveAt, role: u.memberships.find((m) => m.tenantId === c.tenantId)!.role, auditorFirm: u.auditorFirm, isSelf: u.id === c.user.id })));
   }),
   /** POST /v1/users/invitations */
-  invite: (input: { email: string; role: Role; name?: string }) => request("POST", "/v1/users/invitations", () => {
-    const c = ctx(); need(c, "users.manage");
-    const email = input.email.trim().toLowerCase();
-    if (!validEmail(email)) throw new HttpError(422, "validation_failed", "Enter a valid email.", { email: "Enter a valid email." });
-    const existing = c.db.users.find((u) => u.email === email);
-    if (existing?.memberships.some((m) => m.tenantId === c.tenantId)) throw new HttpError(409, "exists", "This person is already a member.", { email: "Already a member." });
-    commit((d) => {
-      if (existing) d.users.find((u) => u.id === existing.id)!.memberships.push({ tenantId: c.tenantId, role: input.role });
-      else d.users.push({ id: nextId("USR"), name: input.name?.trim() || email.split("@")[0], email, password: "", title: "", memberships: [{ tenantId: c.tenantId, role: input.role }], status: "invited", emailVerified: false, createdAt: now(), preferences: { theme: "system", reduceMotion: false } });
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "user.invited", entity: email, summary: `Invited ${email} as ${ROLE_LABEL[input.role]}.` });
-    return item({ email, inviteLink: `/sign-up?email=${encodeURIComponent(email)}`, addedExisting: Boolean(existing && existing.status === "active") });
-  }),
+  invite: async (input: { email: string; role: Role; name?: string }) => {
+    const result = await httpRequest<ReturnType<typeof item<{ email: string; role: Role; expiresAt: string }>>>("POST", "/v1/users/invitations", { email: input.email.trim().toLowerCase(), role: input.role });
+    return item({ ...result.data, inviteLink: null, addedExisting: false });
+  },
   /** PATCH /v1/users/:id */
   update: (id: string, patch: { role?: Role; status?: "active" | "deactivated" }) => request("PATCH", `/v1/users/${id}`, () => {
     const c = ctx(); need(c, "users.manage");

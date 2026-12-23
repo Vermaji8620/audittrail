@@ -36,8 +36,16 @@ function serverSnapshot() { return null; }
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role } | null>(null);
-  useEffect(() => { getDb(); setMounted(true); }, []);
+  useEffect(() => {
+    getDb();
+    meApi.get().then((result) => {
+      const { session, ...rest } = result.data;
+      writeSession({ ...session, role: result.data.role });
+      setProfile(rest);
+    }).catch(() => { writeSession(null); setProfile(null); }).finally(() => { setMounted(true); setAuthReady(true); });
+  }, []);
   const session = useSyncExternalStore(onSession, readSessionSnapshot, serverSnapshot);
   const version = useDataVersion();
   useEffect(() => {
@@ -112,7 +120,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setPeriod = useCallback((k: string) => setPeriodMap((m) => ({ ...m, [tenantId]: k })), [tenantId]);
 
   const value: AppState = {
-    ready: mounted && (!session?.tenantId || Boolean(profile?.user.id === session.userId && profile.tenants.some((t) => t.id === session.tenantId))),
+    ready: mounted && authReady && (!session?.tenantId || Boolean(profile?.user.id === session.userId && profile.tenants.some((t) => t.id === session.tenantId))),
     session,
     ...derived,
     viewingAs: session?.viewAsRole && derived.memberRole === "owner" ? session.viewAsRole : undefined,

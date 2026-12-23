@@ -82,7 +82,7 @@ export function SignInPage() {
           <p className="mb-3 text-[12px] text-ink-500">Each person below signs in with the shared password <span className="font-mono">Trail-2026!</span></p>
           <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {quick.map((q) => (
-              <li key={q.role}>
+              <li key={q.email}>
                 <button type="button" onClick={() => quickSignIn(q)} disabled={Boolean(busyRole)} data-role={q.role}
                   className="flex w-full items-center gap-3 rounded-[10px] border border-line bg-surface px-3 py-2.5 text-left transition-[border-color,transform] hover:border-brand-300 active:scale-[0.98] disabled:opacity-60">
                   <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-ink-900">{ROLE_LABEL[q.role]}</span><span className="block truncate text-[12px] text-ink-500">{q.name}</span></span>
@@ -109,23 +109,25 @@ export function SignUpPage() {
   const router = useRouter();
   const params = useSearchParams();
   const invitedEmail = params.get("email") ?? "";
+  const inviteToken = params.get("token") ?? "";
   const [formError, setFormError] = useState<string | null>(null);
   const { register, handleSubmit, watch, setError, formState: { errors, isSubmitting } } = useForm<z.infer<typeof signUpSchema>>({ resolver: zodResolver(signUpSchema), defaultValues: { name: "", email: invitedEmail, password: "", confirm: "", terms: false } });
   const pw = watch("password");
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null);
     try {
-      const r = await authApi.signUp({ name: v.name, email: v.email, password: v.password });
-      sessionStorage.setItem("audittrail.verify", JSON.stringify(r.data));
-      router.push(`/verify-email?email=${encodeURIComponent(r.data.email)}`);
+      if (!inviteToken) throw new Error("An invitation link is required to create an account.");
+      const r = await authApi.acceptInvitation({ token: inviteToken, name: v.name, email: v.email, password: v.password });
+      router.push(homeFor(r.data.role));
     } catch (e) {
       if (isApiError(e) && e.fields) for (const [k, m] of Object.entries(e.fields)) setError(k as "email", { message: m });
       setFormError(isApiError(e) ? e.message : "Couldn't create the account.");
     }
   });
+  if (!inviteToken) return <AuthLayout><AuthHeading title="Invitation required" body="AuditTrail access is limited to people invited by an organization owner." /><ButtonLink href="/sign-in" variant="primary">Return to sign in</ButtonLink></AuthLayout>;
   return (
     <AuthLayout>
-      <AuthHeading title={invitedEmail ? "Accept your invitation" : "Create your account"} body={invitedEmail ? "Set your name and password to join your team's workspace." : "Set up a workspace for your organization in a few minutes."} />
+      <AuthHeading title="Accept your invitation" body="Set your name and password to join your team's workspace." />
       <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
         {formError && <Callout tone="danger">{formError}</Callout>}
         <Field label="Full name" htmlFor="name" error={errors.name?.message} required><Input id="name" autoComplete="name" invalid={Boolean(errors.name)} describedBy={errors.name ? "name-error" : undefined} {...register("name")} /></Field>

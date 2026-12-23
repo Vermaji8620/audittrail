@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEMO_SCAN_RULES } from './demo-rules.js';
 import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS } from './catalog.js';
@@ -8,7 +9,7 @@ import { closeRepositories, connectRepositories, findMany, findOne, insert, next
 const app=express();
 app.disable('x-powered-by');
 const allowedOrigins=(process.env.CORS_ORIGINS||'http://localhost:3000').split(',').map(x=>x.trim()).filter(Boolean);
-app.use(cors({origin(origin,cb){if(!origin||allowedOrigins.includes(origin))return cb(null,true);return cb(new Error(`Origin is not allowed by CORS: ${origin}`));},methods:['GET','POST','PATCH','PUT','DELETE','OPTIONS'],allowedHeaders:['Content-Type','X-Demo-User','X-Organization-Id'],credentials:false}));
+app.use(cors({origin(origin,cb){if(!origin||allowedOrigins.includes(origin))return cb(null,true);return cb(new Error(`Origin is not allowed by CORS: ${origin}`));},methods:['GET','POST','PATCH','PUT','DELETE','OPTIONS'],allowedHeaders:['Content-Type','X-CSRF-Token'],credentials:true}));
 app.use(express.json({limit:'1mb'}));
 app.use(async(_req,_res,next)=>{try{await connectRepositories();next();}catch(error){next(error);}});
 
@@ -16,6 +17,19 @@ const item=data=>({data});
 const list=data=>({data,meta:{total:data.length,page:1,pageSize:data.length||1}});
 const err=(res,status,code,message,fields)=>res.status(status).json({status,code,message,...(fields?{fields}:{})});
 const now=()=>new Date().toISOString();
+const cookieName=process.env.NODE_ENV==='production'?'__Host-audittrail_session':'audittrail_session';
+const production=process.env.NODE_ENV==='production';
+const cookieOptions={httpOnly:true,secure:production,sameSite:production?'none':'lax',path:'/',maxAge:8*60*60*1000};
+const tokenHash=token=>createHash('sha256').update(token).digest('hex');
+function cookies(req){return Object.fromEntries(String(req.headers.cookie||'').split(';').map(x=>x.trim()).filter(Boolean).map(x=>{const i=x.indexOf('=');return i<0?[x,'']:[x.slice(0,i),decodeURIComponent(x.slice(i+1))];}));}
+function passwordDigest(password,salt=randomBytes(16).toString('hex')){return `scrypt$${salt}$${scryptSync(password,salt,64).toString('hex')}`;}
+function passwordMatches(user,password){
+  if(typeof user.passwordHash==='string'){
+    const [scheme,salt,digest]=user.passwordHash.split('$');if(scheme!=='scrypt'||!salt||!digest)return false;
+    const expected=Buffer.from(digest,'hex'),actual=scryptSync(password,salt,64);return expected.length===actual.length&&timingSafeEqual(expected,actual);
+  }
+  return typeof user.password==='string'&&user.password===password;
+}
 const permissions={
   owner:new Set(['dashboard.view','findings.view','frameworks.view','accounts.manage','scans.run','checks.configure','findings.assign','findings.status','remediation.generate','remediation.apply','exceptions.request','exceptions.decide','evidence.add','packages.manage','packages.share','packages.view','reports.export','reports.finalize','users.manage','settings.manage','activity.view','view_as']),
   compliance_manager:new Set(['dashboard.view','findings.view','frameworks.view','scans.run','findings.assign','findings.status','exceptions.request','exceptions.decide','evidence.add','packages.manage','packages.share','packages.view','reports.export','reports.finalize','activity.view']),
@@ -27,13 +41,21 @@ const permissions={
 
 async function context(req,res,next){
   try{
-    const userId=req.header('x-demo-user');
-    if(!userId)return err(res,401,'unauthenticated','Sign in to continue.');
-    const user=await findOne('users',{id:userId});
-    const tenantId=req.header('x-organization-id')||user?.memberships?.[0]?.tenantId;
+    const token=cookies(req)[cookieName];
+    if(!token)return err(res,401,'unauthenticated','Sign in to continue.');
+    const session=await findOne('sessions',{id:tokenHash(token)});
+    const current=Date.now();
+    if(!session||session.revokedAt||Date.parse(session.expiresAt)<=current||current-Date.parse(session.lastActivityAt)>60*60*1000)return err(res,401,'session_expired','Your session has expired. Sign in again.');
+    const user=await findOne('users',{id:session.userId});
+    const tenantId=session.tenantId;
     const membership=user?.memberships?.find(m=>m.tenantId===tenantId);
-    if(!user||user.status!=='active'||!membership)return err(res,401,'unauthenticated','Choose an active demo user and organization.');
-    req.ctx={user,tenantId,role:membership.role};
+    if(!user||user.status!=='active'||user.emailVerified===false||!membership)return err(res,401,'unauthenticated','This account is not active.');
+    if(!['GET','HEAD','OPTIONS'].includes(req.method)){
+      const origin=req.get('origin');
+      if(!origin||!allowedOrigins.includes(origin)||req.get('x-csrf-token')!==session.csrfToken)return err(res,403,'csrf_failed','Request verification failed. Refresh and try again.');
+    }
+    const lastActivityAt=now();await update('sessions',{id:session.id},{lastActivityAt});
+    req.ctx={user,tenantId,role:membership.role,session:{...session,lastActivityAt}};
     next();
   }catch(error){next(error);}
 }
@@ -47,29 +69,64 @@ const ownsFinding=async(req,finding)=>Boolean(finding&&(finding.assigneeId===req
 
 app.get('/health',(_q,r)=>r.json({status:'ok',service:'AuditTrail demo API',mode:'simulated'}));
 app.get('/v1/catalog',(_q,r)=>r.json(item({version:CATALOG_VERSION,frameworks:FRAMEWORKS,controls:CONTROLS,checks:CHECKS})));
-app.get('/v1/auth/quick-access',async(_q,r)=>{const users=await findMany('users',{status:'active'});r.json(item(users.filter(u=>u.memberships?.length).map(u=>({role:u.memberships[0].role,name:u.name,email:u.email,title:u.title}))));});
+app.get('/v1/auth/quick-access',async(_q,r)=>{if(production)return err(r,404,'not_found','Not found.');const users=await findMany('users',{status:'active'});r.json(item(users.filter(u=>u.memberships?.length).map(u=>({role:u.memberships[0].role,name:u.name,email:u.email,title:u.title}))));});
 app.post('/v1/auth/sessions',async(q,r)=>{
   const email=String(q.body.email||'').trim().toLowerCase();
   const user=await findOne('users',{email});
-  if(!user||user.password!==q.body.password)return err(r,401,'invalid_credentials','Email or password is incorrect.');
-  if(user.status==='deactivated')return err(r,403,'deactivated','This demo account is deactivated.');
+  if(!user||!passwordMatches(user,String(q.body.password||'')))return err(r,401,'invalid_credentials','Email or password is incorrect.');
+  if(user.status!=='active'||user.emailVerified===false)return err(r,403,'account_inactive','This account is not active.');
   const membership=user.memberships?.[0];
   if(!membership)return err(r,403,'no_membership','This demo user has no organization membership.');
   const time=now();
-  r.json(item({session:{userId:user.id,tenantId:membership.tenantId,issuedAt:time,lastActivityAt:time},role:membership.role,needsOnboarding:false}));
+  const raw=randomBytes(32).toString('base64url'),csrfToken=randomBytes(32).toString('base64url');
+  const session={id:tokenHash(raw),userId:user.id,tenantId:membership.tenantId,csrfToken,issuedAt:time,lastActivityAt:time,expiresAt:new Date(Date.now()+8*60*60*1000).toISOString()};
+  if(!user.passwordHash){const migrated={...user,passwordHash:passwordDigest(String(q.body.password))};delete migrated.password;await replace('users',migrated);}
+  await insert('sessions',session);r.cookie(cookieName,raw,cookieOptions);
+  r.json(item({session:{userId:user.id,tenantId:membership.tenantId,issuedAt:time,lastActivityAt:time},csrfToken,role:membership.role,needsOnboarding:false}));
 });
-app.delete('/v1/auth/sessions/current',(_q,r)=>r.json(item({ok:true})));
+app.post('/v1/auth/invitations/accept',async(q,r)=>{
+  const token=String(q.body.token||''),email=String(q.body.email||'').trim().toLowerCase(),name=String(q.body.name||'').trim(),password=String(q.body.password||'');
+  const invitation=await findOne('invitations',{tokenHash:tokenHash(token),email});
+  if(!invitation||invitation.usedAt||Date.parse(invitation.expiresAt)<Date.now())return err(r,410,'invitation_expired','This invitation is invalid or has expired.');
+  if(name.length<2||password.length<12)return err(r,422,'validation_failed','Enter your name and a password of at least 12 characters.');
+  let user=await findOne('users',{email});
+  if(!user){user={id:`USR-${randomBytes(6).toString('hex')}`,name,email,title:'',memberships:[{tenantId:invitation.tenantId,role:invitation.role}],status:'active',emailVerified:true,createdAt:now(),preferences:{theme:'system',reduceMotion:false}};}
+  else if(user.status!=='invited'||!user.memberships?.some(m=>m.tenantId===invitation.tenantId&&m.role===invitation.role))return err(r,409,'invitation_mismatch','This invitation no longer matches an invited account.');
+  user={...user,name,passwordHash:passwordDigest(password),status:'active',emailVerified:true};delete user.password;await replace('users',user);
+  await update('invitations',{id:invitation.id},{usedAt:now()});
+  const issuedAt=now(),raw=randomBytes(32).toString('base64url'),csrfToken=randomBytes(32).toString('base64url');
+  await insert('sessions',{id:tokenHash(raw),userId:user.id,tenantId:invitation.tenantId,csrfToken,issuedAt,lastActivityAt:issuedAt,expiresAt:new Date(Date.now()+8*60*60*1000).toISOString()});
+  r.cookie(cookieName,raw,cookieOptions);r.status(201).json(item({session:{userId:user.id,tenantId:invitation.tenantId,issuedAt,lastActivityAt:issuedAt},csrfToken,role:invitation.role,needsOnboarding:false}));
+});
+app.delete('/v1/auth/sessions/current',async(q,r)=>{const token=cookies(q)[cookieName];if(token)await update('sessions',{id:tokenHash(token),revokedAt:{$exists:false}},{revokedAt:now()});r.clearCookie(cookieName,{...cookieOptions,maxAge:undefined});r.json(item({ok:true}));});
 app.use('/v1',context);
 
 app.get('/v1/me',async(q,r)=>{
-  const {password,...user}=q.ctx.user;
+  const {password,passwordHash,...user}=q.ctx.user;
   const orgIds=user.memberships.map(m=>m.tenantId);
   const tenants=await findMany('organizations',{id:{$in:orgIds}});
-  r.json(item({user,tenants,role:q.ctx.role,memberRole:q.ctx.role}));
+  r.json(item({user,tenants,role:q.ctx.role,memberRole:q.ctx.role,session:{userId:q.ctx.user.id,tenantId:q.ctx.tenantId,issuedAt:q.ctx.session.issuedAt,lastActivityAt:q.ctx.session.lastActivityAt},csrfToken:q.ctx.session.csrfToken}));
 });
-app.post('/v1/me/tenant',(q,r)=>{
+app.post('/v1/me/tenant',async(q,r)=>{
   if(!q.ctx.user.memberships.some(m=>m.tenantId===q.body.tenantId))return err(r,403,'forbidden','Organization access denied.');
+  await update('sessions',{id:q.ctx.session.id},{tenantId:q.body.tenantId});
   r.json(item({tenantId:q.body.tenantId}));
+});
+app.post('/v1/users/invitations',async(q,r)=>{
+  if(!can(q.ctx.role,'users.manage'))return deny(r);
+  const email=String(q.body.email||'').trim().toLowerCase(),role=String(q.body.role||''),validRoles=['owner','compliance_manager','security_engineer','cloud_engineer','auditor','viewer'];
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!validRoles.includes(role))return err(r,422,'validation_failed','A valid email and role are required.');
+  const existing=await findOne('users',{email});
+  if(existing?.status==='active')return err(r,409,'already_active','An active account already uses this email.');
+  if(existing?.memberships?.some(m=>m.tenantId===q.ctx.tenantId))return err(r,409,'already_invited','This person is already a member of the organization.');
+  const token=randomBytes(32).toString('base64url'),id=`INV-${randomBytes(8).toString('hex')}`,invitation={id,email,tenantId:q.ctx.tenantId,role,tokenHash:tokenHash(token),expiresAt:new Date(Date.now()+7*86400000).toISOString(),createdAt:now(),invitedBy:q.ctx.user.id};
+  await insert('invitations',invitation);
+  const base=(process.env.NEXT_PUBLIC_APP_URL||allowedOrigins[0]||'').replace(/\/$/,'');
+  if(!process.env.RESEND_API_KEY||!process.env.RESEND_FROM_EMAIL||!base){await update('invitations',{id},{usedAt:now()});return err(r,503,'email_unconfigured','Invitation email delivery is not configured.');}
+  const link=`${base}/sign-up?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
+  const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.RESEND_FROM_EMAIL,to:[email],subject:'You are invited to AuditTrail',html:`<p>You have been invited to join an AuditTrail organization.</p><p><a href="${link}">Accept invitation</a></p><p>This link expires in 7 days.</p>`})});
+  if(!sent.ok){await update('invitations',{id},{usedAt:now()});return err(r,502,'email_delivery_failed','The invitation email could not be sent.');}
+  r.status(201).json(item({email,role,expiresAt:invitation.expiresAt}));
 });
 
 app.get('/v1/accounts',async(q,r)=>{

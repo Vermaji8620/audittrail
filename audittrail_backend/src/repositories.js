@@ -3,7 +3,7 @@ import { MongoClient } from 'mongodb';
 const collectionNames = {
   organizations:'organizations',users:'users',accounts:'accounts',resources:'resources',scans:'scans',scanResults:'scan_results',findings:'findings',
   remediations:'remediations',exceptions:'exceptions',evidence:'evidence',packages:'packages',auditEvents:'audit_events',
-  notifications:'notifications',settings:'settings',reports:'reports',verifications:'verifications',resetTokens:'reset_tokens',meta:'workspace_meta',
+  notifications:'notifications',settings:'settings',reports:'reports',verifications:'verifications',resetTokens:'reset_tokens',sessions:'sessions',invitations:'invitations',meta:'workspace_meta',
 };
 let client;
 let database;

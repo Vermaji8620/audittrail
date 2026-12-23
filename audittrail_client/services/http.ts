@@ -1,5 +1,6 @@
 import type { ApiError, ApiItem, ApiList } from "@/types";
-import { readSession } from "./session";
+let csrfToken: string | null = null;
+export function setCsrfToken(value: string | null) { csrfToken = value; }
 
 export const API_DATA_CHANGED_EVENT = "audittrail:api-data-changed";
 
@@ -52,16 +53,15 @@ export function errorMessage(e: unknown) { return isApiError(e) ? e.message : "S
 export async function httpRequest<T>(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
   const baseUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "");
   if (!baseUrl) throw { status: 503, code: "api_unconfigured", message: "The API URL is not configured." } satisfies ApiError;
-  const session = readSession();
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method,
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(session?.userId ? { "X-Demo-User": session.userId } : {}),
-        ...(session?.tenantId ? { "X-Organization-Id": session.tenantId } : {}),
+        ...(!["GET", "HEAD"].includes(method) && csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
       },
+      credentials: "include",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch {
