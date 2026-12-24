@@ -277,8 +277,9 @@ export const accountsApi = {
 
 export const scansApi = {
   list: () => httpRequest<ApiList<ScanRun & { accountName: string; provider: Provider; requestedByName: string }>>("GET", "/v1/scans"),
-  get: (id: string) => httpRequest<ApiItem<{ scan: ScanRun; account: CloudAccount; requestedByName: string; results: unknown[] }>>("GET", `/v1/scans/${encodeURIComponent(id)}`),
+  get: (id: string) => httpRequest<ApiItem<{ scan: ScanRun; account: CloudAccount; requestedByName: string; results: unknown[]; canRetry: boolean }>>("GET", `/v1/scans/${encodeURIComponent(id)}`),
   start: (accountId: string) => httpRequest<ApiItem<ScanRun>>("POST", `/v1/accounts/${encodeURIComponent(accountId)}/scans`),
+  retry: (id: string) => httpRequest<ApiItem<ScanRun>>("POST", `/v1/scans/${encodeURIComponent(id)}/retry`),
 };
 
 export interface FindingRow extends Finding {

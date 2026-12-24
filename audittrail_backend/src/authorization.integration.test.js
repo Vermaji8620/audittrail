@@ -25,6 +25,7 @@ const fixture={
     {id:'ACC-owned',tenantId,ownerId:'USR-cloud',status:'connected',provider:check.provider,name:'Owned account'},
     {id:'ACC-assigned',tenantId,ownerId:'USR-owner',status:'connected',provider:check.provider,name:'Assigned account'},
     {id:'ACC-hidden',tenantId,ownerId:'USR-owner',status:'connected',provider:check.provider,name:'Unassigned account'},
+    {id:'ACC-degraded',tenantId,ownerId:'USR-owner',status:'degraded',provider:check.provider,name:'Transient failure account'},
     {id:'ACC-foreign',tenantId:'ORG-FOREIGN',ownerId:'USR-owner',status:'connected',provider:check.provider,name:'Foreign organization account'},
   ],
   resources:[
@@ -42,6 +43,7 @@ const fixture={
     {id:'SCN-owned',tenantId,accountId:'ACC-owned',startedAt:new Date().toISOString()},
     {id:'SCN-assigned',tenantId,accountId:'ACC-assigned',startedAt:new Date().toISOString()},
     {id:'SCN-hidden',tenantId,accountId:'ACC-hidden',startedAt:new Date().toISOString()},
+    {id:'SCN-foreign',tenantId:'ORG-FOREIGN',accountId:'ACC-foreign',startedAt:new Date().toISOString()},
   ],
   scanResults:[],exceptions:[{id:'EXC-approved',tenantId,findingIds:['FND-owned'],status:'approved',expiresAt:new Date(Date.now()+86400000).toISOString()}],
   remediations:[{id:'REM-assigned',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'},{id:'REM-cloud',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'}],
@@ -112,6 +114,38 @@ test('authenticated sessions enforce the role matrix across existing route group
   }
 });
 
+test('sessions protect cookies, strip credentials, enforce CSRF, and expire or revoke access',async()=>{
+  const response=await fetch(`${base}/v1/auth/sessions`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:credentials.owner[1],password:testPassword})});
+  assert.equal(response.status,200);
+  const cookieHeader=response.headers.get('set-cookie');
+  assert.match(cookieHeader,/HttpOnly/i);assert.match(cookieHeader,/SameSite=Lax/i);assert.doesNotMatch(cookieHeader,/; Secure/i);
+  const body=await response.json();
+  assert.equal(body.data.user,undefined);
+  const session={cookie:cookieHeader.split(';')[0],csrf:body.data.csrfToken};
+  const me=await request(session,'/v1/me');
+  assert.equal(me.status,200);
+  assert.equal(me.body.data.user.password,undefined);
+  assert.equal(me.body.data.user.passwordHash,undefined);
+  assert.equal(JSON.stringify(me.body).includes(testPassword),false);
+
+  const missingCsrf=await fetch(`${base}/v1/accounts/ACC-owned/scans`,{method:'POST',headers:{Cookie:session.cookie,Origin:'http://localhost:3000','Content-Type':'application/json'},body:'{}'});
+  assert.equal(missingCsrf.status,403);
+  const allowed=await fetch(`${base}/v1/accounts`,{method:'OPTIONS',headers:{Origin:'http://localhost:3000','Access-Control-Request-Method':'GET'}});
+  assert.equal(allowed.headers.get('access-control-allow-origin'),'http://localhost:3000');
+  assert.equal(allowed.headers.get('access-control-allow-credentials'),'true');
+  const blocked=await fetch(`${base}/v1/accounts`,{method:'OPTIONS',headers:{Origin:'https://not-allowed.example','Access-Control-Request-Method':'GET'}});
+  assert.equal(blocked.headers.get('access-control-allow-origin'),null);
+
+  const stored=fixture.sessions.find(value=>value.csrfToken===session.csrf);
+  assert.ok(stored);
+  stored.lastActivityAt=new Date(Date.now()-61*60*1000).toISOString();
+  assert.equal((await request(session,'/v1/me')).status,401);
+
+  const revoked=await signIn('owner');
+  await request(revoked,'/v1/auth/sessions/current',{method:'DELETE'});
+  assert.equal((await request(revoked,'/v1/me')).status,401);
+});
+
 test('cloud engineers see only owned or assigned accounts, scans and findings',async()=>{
   const owner=await signIn('owner');
   assert.equal((await request(owner,'/v1/accounts/ACC-foreign')).status,404);
@@ -122,6 +156,8 @@ test('cloud engineers see only owned or assigned accounts, scans and findings',a
   assert.deepEqual(accounts,['ACC-assigned','ACC-owned']);
   const scans=(await request(session,'/v1/scans')).body.data.map(row=>row.id).sort();
   assert.deepEqual(scans,['SCN-assigned','SCN-owned']);
+  const assignedScan=await request(session,'/v1/accounts/ACC-assigned/scans',{method:'POST',body:{}});
+  assert.equal(assignedScan.status,201,'cloud engineer can scan an account with an assigned finding');
   const findings=(await request(session,'/v1/findings')).body.data.map(row=>row.id).sort();
   assert.deepEqual(findings,['FND-assigned','FND-owned']);
   assert.equal((await request(session,'/v1/accounts/ACC-hidden')).status,404);
@@ -167,6 +203,35 @@ test('scan starts and remediation application honor role and ownership limits',a
     assert.equal((await request(session,'/v1/remediations/REM-assigned/applied',{method:'POST',body:{}})).status,403,`${role} cannot apply remediation`);
     await request(session,'/v1/auth/sessions/current',{method:'DELETE'});
   }
+});
+
+test('scan failures can be retried by authorized members and stay within the organization',async()=>{
+  const owner=await signIn('owner');
+  const failed=await request(owner,'/v1/accounts/ACC-degraded/scans',{method:'POST',body:{}});
+  assert.equal(failed.status,201);
+  assert.equal(failed.body.data.status,'failed');
+  assert.match(failed.body.data.errorMessage,/transient provider error/i);
+  const detail=await request(owner,`/v1/scans/${failed.body.data.id}`);
+  assert.equal(detail.status,200);
+  assert.equal(detail.body.data.canRetry,true);
+  const retried=await request(owner,`/v1/scans/${failed.body.data.id}/retry`,{method:'POST',body:{}});
+  assert.equal(retried.status,201);
+  assert.equal(retried.body.data.status,'completed');
+  assert.equal(retried.body.data.retryOf,failed.body.data.id);
+  const accountDetail=await request(owner,'/v1/accounts/ACC-degraded');
+  assert.equal(accountDetail.body.data.account.lastScanAt,retried.body.data.finishedAt);
+  assert.equal(accountDetail.body.data.scans[0].id,retried.body.data.id);
+  assert.equal((await request(owner,`/v1/scans/${retried.body.data.id}/retry`,{method:'POST',body:{}})).status,409);
+  assert.equal((await request(owner,'/v1/scans/SCN-foreign')).status,404);
+  await request(owner,'/v1/auth/sessions/current',{method:'DELETE'});
+
+  const cloud=await signIn('cloud_engineer');
+  assert.equal((await request(cloud,`/v1/scans/${failed.body.data.id}/retry`,{method:'POST',body:{}})).status,404);
+  await request(cloud,'/v1/auth/sessions/current',{method:'DELETE'});
+
+  const auditor=await signIn('auditor');
+  assert.equal((await request(auditor,`/v1/scans/${failed.body.data.id}/retry`,{method:'POST',body:{}})).status,403);
+  await request(auditor,'/v1/auth/sessions/current',{method:'DELETE'});
 });
 
 test('evidence submission is available to team and compliance roles; auditors read only shared approved evidence',async()=>{

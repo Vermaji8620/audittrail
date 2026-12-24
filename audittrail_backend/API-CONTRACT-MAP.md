@@ -30,7 +30,7 @@ This map describes the current split between the client service layer in `auditt
 | `meApi.viewAs` | `POST /v1/me/view-as` | — | Client-only role preview; it does not change server authorization. |
 | `onboardingApi.create` | `POST /v1/organizations` | — | Missing. Public account creation is invite-only. |
 | `accountsApi.list`, `get` | `GET /v1/accounts`, `GET /v1/accounts/:id` | Same | Connected. Returns organization-scoped accounts, resources, scans, owners and finding summaries. |
-| `accountsApi.create`, `update`, `disconnect`, `reconnect` | `POST /v1/accounts`, `PATCH /v1/accounts/:id`, `POST /v1/accounts/:id/disconnect`, `POST /v1/accounts/:id/reconnect` | — | Missing. Client actions remain local or unsupported. |
+| `accountsApi.create`, `update`, `disconnect`, `reconnect` | `POST /v1/accounts`, `PATCH /v1/accounts/:id`, `POST /v1/accounts/:id/disconnect`, `POST /v1/accounts/:id/reconnect` | Same | Connected. Owner-only. All account reads and writes are scoped to the active organization resolved from the authenticated session. Creation assigns ownership to the signed-in owner; edits validate a replacement owner against active members of that organization. Mutations validate fields and record organization audit events. |
 | `scansApi.list`, `get`, `start` | `GET /v1/scans`, `GET /v1/scans/:id`, `POST /v1/accounts/:id/scans` | Same | Connected. Scan start runs through the API; provider scanning is simulated. |
 | `findingsApi.list`, `get`, `bulkUpdate` | `GET /v1/findings`, `GET /v1/findings/:id`, `PATCH /v1/findings` | Same | Connected. Reads and updates are organization-scoped; assignment/status rules are enforced server-side. |
 | `remediationApi.queue`, `preview`, `create`, `markApplied` | `GET /v1/remediation/queue`, `POST /v1/remediations/preview`, `POST /v1/remediations`, `POST /v1/remediations/:id/applied` | Same | Backend routes exist. Client operations still use local handlers; end-to-end HTTP connection is pending. |
@@ -51,7 +51,7 @@ This map describes the current split between the client service layer in `auditt
 
 ## Backend route inventory
 
-Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-access`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current`, `POST /v1/auth/invitations/accept`, public password-reset request/check/complete routes, `GET /v1/me`, `POST /v1/me/tenant`, `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id`, account list/detail, scan start/list/detail/results, findings list/detail/bulk update, checks list, frameworks list, remediation queue/preview/create/applied, evidence list/create, dashboard, and the explicit reset rejection route.
+Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-access`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current`, `POST /v1/auth/invitations/accept`, public password-reset request/check/complete routes, `GET /v1/me`, `POST /v1/me/tenant`, `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id`, account list/detail/create/update/disconnect/reconnect, scan start/list/detail/results, findings list/detail/bulk update, checks list, frameworks list, remediation queue/preview/create/applied, evidence list/create, dashboard, and the explicit reset rejection route.
 
 ## Authorization and deployment notes
 
@@ -73,6 +73,7 @@ The project brief's role labels map to backend roles as follows: Administrator �
 | --- | --- | --- | --- | --- | --- | --- |
 | `GET /v1/me`, `POST /v1/me/tenant` | Own session and active memberships | Same | Same | Same | Same | Same |
 | `GET /v1/accounts`, `GET /v1/accounts/:id` | Organization-wide read | Organization-wide read | Organization-wide read | Owned accounts or accounts with an active finding assigned to the user | Organization-wide read | Denied |
+| Account create, edit, disconnect, reconnect | Manage organization accounts | Denied | Denied | Denied | Denied | Denied |
 | `GET /v1/scans`, scan detail/results | Organization-wide read | Organization-wide read | Organization-wide read | Scans for owned/assigned accounts | Organization-wide read | Denied |
 | `POST /v1/accounts/:id/scans` | Any connected organization account | Denied | Any connected organization account | Owned/assigned account only | Denied | Denied |
 | `GET /v1/findings`, finding detail | Organization-wide read | Organization-wide read | Organization-wide read | Findings assigned to the user or in accounts they own | Organization-wide read | Denied |

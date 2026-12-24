@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
@@ -12,6 +13,8 @@ import { scansApi } from "@/services/api";
 import { ScanStatusBadge } from "@/features/shared/status";
 import { RunScanModal } from "./RunScanModal";
 import { fmtDateTime, fmtNum, fmtRelative } from "@/utils/format";
+import { isApiError } from "@/services/http";
+import { useToast } from "@/components/ui/overlays";
 import type { Provider, ScanRun } from "@/types";
 
 type Row = ScanRun & { accountName: string; provider: Provider; requestedByName: string };
@@ -69,6 +72,9 @@ export function ScansPage() {
 
 export function ScanDetailPage({ id }: { id: string }) {
   const { data, loading, error, refetch } = useQuery(["scan", id], () => scansApi.get(id));
+  const router = useRouter();
+  const { push } = useToast();
+  const [retrying, setRetrying] = useState(false);
   const d = data?.data;
   if (loading && !d) return <PageSkeleton />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
@@ -79,7 +85,8 @@ export function ScanDetailPage({ id }: { id: string }) {
     <PageTransition>
       <PageHeader eyebrow={<Mono>{s.id}</Mono>} title={`Scan of ${d.account.name}`} crop="scans"
         description={<span className="flex flex-wrap items-center gap-2"><ScanStatusBadge status={s.status} /><span>{s.trigger === "scheduled" ? "Scheduled" : `On demand · ${d.requestedByName}`} · started {fmtRelative(s.startedAt)}</span></span>}
-        actions={<><ButtonLink href={`/accounts/${d.account.id}`} icon="cloud-account">Open account</ButtonLink>{!live && <ButtonLink href={`/findings?account=${d.account.id}`} icon="finding">Findings in this account</ButtonLink>}</>} />
+        actions={<><ButtonLink href={`/accounts/${d.account.id}`} icon="cloud-account">Open account</ButtonLink>{!live && <ButtonLink href={`/findings?account=${d.account.id}`} icon="finding">Findings in this account</ButtonLink>}{d.canRetry && <Button variant="primary" icon="scan" loading={retrying} onClick={async () => { setRetrying(true); try { const result = await scansApi.retry(s.id); router.push(`/scans/${result.data.id}`); } catch (e) { push({ tone: "error", title: "Scan retry failed", body: isApiError(e) ? e.message : undefined }); } finally { setRetrying(false); } }}>Retry scan</Button>}</>} />
+      {s.status === "failed" && <div className="mb-5 rounded-xl border border-danger-200 bg-danger-50 p-5" role="alert"><p className="font-semibold text-danger-800">Scan failed</p><p className="mt-1 text-sm text-danger-800">{s.errorMessage ?? "The scan did not complete. Review the run log for details."}</p></div>}
       {live && (
         <Card className="mb-5 p-5" aria-live="polite">
           <div className="mb-2 flex items-center justify-between text-sm"><span className="font-medium">Scanning {d.account.regions.join(", ")}</span><span className="tnum font-semibold">{s.progress ?? 0}%</span></div>
