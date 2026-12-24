@@ -73,6 +73,10 @@ const canAccessScan=async(req,scan)=>{
   const account=await findOne('accounts',scoped(req,{id:scan.accountId}));
   return Boolean(account&&await canAccessAccount(req,account));
 };
+const latestScanAt=scans=>scans.reduce((latest,scan)=>{
+  const candidate=scan.finishedAt||scan.startedAt||null;
+  return candidate&&(!latest||Date.parse(candidate)>Date.parse(latest))?candidate:latest;
+},null);
 
 app.get('/health',(_q,r)=>r.json({status:'ok',service:'AuditTrail demo API',mode:'simulated'}));
 app.get('/v1/catalog',(_q,r)=>r.json(item({version:CATALOG_VERSION,frameworks:FRAMEWORKS,controls:CONTROLS,checks:CHECKS})));
@@ -234,10 +238,10 @@ app.patch('/v1/users/:id',async(q,r)=>{
 
 app.get('/v1/accounts',async(q,r)=>{
   if(!can(q.ctx.role,'accounts.read')&&!can(q.ctx.role,'accounts.read_own'))return deny(r);
-  const [accounts,users,findings,resources,exceptions]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('exceptions',tenantFilter(q))]);
+  const [accounts,users,findings,resources,exceptions,scans]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('exceptions',tenantFilter(q)),findMany('scans',tenantFilter(q))]);
   const visibleAccounts=[];for(const account of accounts)if(await canAccessAccount(q,account))visibleAccounts.push(account);
   const open=f=>!['resolved','risk_accepted'].includes(f.status)&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
-  r.json(list(visibleAccounts.map(a=>({...a,ownerName:users.find(u=>u.id===a.ownerId&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId))?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&open(f)).length}))));
+  r.json(list(visibleAccounts.map(a=>({...a,lastScanAt:latestScanAt(scans.filter(s=>s.accountId===a.id)),ownerName:users.find(u=>u.id===a.ownerId&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId))?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&open(f)).length}))));
 });
 app.get('/v1/accounts/:id',async(q,r)=>{
   if(!can(q.ctx.role,'accounts.read')&&!can(q.ctx.role,'accounts.read_own'))return deny(r);
@@ -246,7 +250,8 @@ app.get('/v1/accounts/:id',async(q,r)=>{
   const [resources,scans,findings,users,exceptions]=await Promise.all([findMany('resources',scoped(q,{accountId:account.id})),findMany('scans',scoped(q,{accountId:account.id})),findMany('findings',scoped(q,{accountId:account.id})),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('exceptions',tenantFilter(q))]);
   const open=f=>f.status!=='resolved'&&f.status!=='risk_accepted'&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
   const members=users.filter(u=>u.status==='active'&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId));
-  r.json(item({account:{...account,ownerName:members.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&open(f)).length})),scans:scans.slice(0,30),openFindings:findings.filter(open).length,owners:members.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name}))}));
+  const orderedScans=[...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt));
+  r.json(item({account:{...account,lastScanAt:latestScanAt(scans),ownerName:members.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&open(f)).length})),scans:orderedScans.slice(0,30),openFindings:findings.filter(open).length,owners:members.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name}))}));
 });
 
 const accountProviders=['aws','azure','gcp'];
@@ -319,16 +324,19 @@ app.post('/v1/accounts/:id/reconnect',async(q,r)=>{
   r.json(item({ok:true}));
 });
 
-app.post('/v1/accounts/:id/scans',async(q,r)=>{
-  if(!can(q.ctx.role,'scans.run')&&!can(q.ctx.role,'scans.run_own'))return deny(r);
-  const account=await findOne('accounts',scoped(q,{id:q.params.id}));
-  if(!account)return err(r,404,'not_found','Account was not found.');
+async function canRunScanForAccount(q,account){
   const owned=await ownsAccount(q,account);
   const assigned=await findMany('findings',scoped(q,{accountId:account.id,assigneeId:q.ctx.user.id,status:{$nin:['resolved','risk_accepted']}}));
-  if(!canOn(q.ctx.role,'scans.run',owned||assigned.length>0))return deny(r,'Cloud engineers can scan only accounts they own or accounts with findings assigned to them.');
-  if(account.status==='disconnected')return err(r,409,'account_disconnected','Reconnect this fictional account before scanning.');
-  const rules=account.id==='ACC-0001'?CHECKS.filter(rule=>rule.provider===account.provider).slice(0,20):DEMO_SCAN_RULES.filter(rule=>rule.provider===account.provider);
+  return canOn(q.ctx.role,'scans.run',owned||assigned.length>0);
+}
+async function runSimulatedScan(q,account,{retryOf}={}){
   const startedAt=now(),scanId=await nextId('SCN');
+  if(account.status==='degraded'&&!retryOf){
+    const scan={id:scanId,tenantId:q.ctx.tenantId,accountId:account.id,trigger:'on_demand',status:'failed',startedAt,finishedAt:now(),durationSec:0,pagesFetched:0,throttled:0,resourcesEvaluated:0,checksRun:0,opened:0,resolved:0,log:[{t:startedAt,level:'error',msg:'A transient provider error prevented this scan from starting.'}],errorMessage:'A transient provider error prevented the scan. Retry to run it again.',requestedBy:q.ctx.user.id,progress:100,resultSummary:{passed:0,failed:0,pending:0,excluded:0},...(retryOf?{retryOf}:{})};
+    await insert('scans',scan);
+    return scan;
+  }
+  const rules=account.id==='ACC-0001'?CHECKS.filter(rule=>rule.provider===account.provider).slice(0,20):DEMO_SCAN_RULES.filter(rule=>rule.provider===account.provider);
   let opened=0,resolved=0,passed=0;
   const results=[];
   for(const rule of rules){
@@ -350,10 +358,18 @@ app.post('/v1/accounts/:id/scans',async(q,r)=>{
     results.push({id:`${scanId}:${rule.id}`,tenantId:q.ctx.tenantId,scanId,accountId:account.id,checkId:rule.id,status,evaluatedAt:startedAt,findingId,source:override?'stored_demo_configuration':'simulated_rule'});
   }
   const failed=results.length-passed;
-  const scan={id:scanId,tenantId:q.ctx.tenantId,accountId:account.id,trigger:'on_demand',status:'completed',startedAt,finishedAt:now(),durationSec:2,pagesFetched:1,throttled:0,resourcesEvaluated:1,checksRun:rules.length,opened,resolved,log:[{t:startedAt,level:'info',msg:'Simulated provider configuration scan completed.'}],requestedBy:q.ctx.user.id,progress:100,resultSummary:{passed,failed,pending:0,excluded:0}};
+  const scan={id:scanId,tenantId:q.ctx.tenantId,accountId:account.id,trigger:'on_demand',status:'completed',startedAt,finishedAt:now(),durationSec:2,pagesFetched:1,throttled:0,resourcesEvaluated:1,checksRun:rules.length,opened,resolved,log:[{t:startedAt,level:'info',msg:'Simulated provider configuration scan completed.'}],requestedBy:q.ctx.user.id,progress:100,resultSummary:{passed,failed,pending:0,excluded:0},...(retryOf?{retryOf}:{})};
   await insert('scans',scan);
   for(const result of results)await insert('scanResults',result);
-  r.status(201).json(item(scan));
+  return scan;
+}
+app.post('/v1/accounts/:id/scans',async(q,r)=>{
+  if(!can(q.ctx.role,'scans.run')&&!can(q.ctx.role,'scans.run_own'))return deny(r);
+  const account=await findOne('accounts',scoped(q,{id:q.params.id}));
+  if(!account)return err(r,404,'not_found','Account was not found.');
+  if(!await canRunScanForAccount(q,account))return deny(r,'Cloud engineers can scan only accounts they own or accounts with findings assigned to them.');
+  if(account.status==='disconnected')return err(r,409,'account_disconnected','Reconnect this fictional account before scanning.');
+  r.status(201).json(item(await runSimulatedScan(q,account)));
 });
 app.get('/v1/scans',async(q,r)=>{
   if(!can(q.ctx.role,'scans.read')&&!can(q.ctx.role,'scans.read_own'))return deny(r);
@@ -367,7 +383,19 @@ app.get('/v1/scans/:id',async(q,r)=>{
   if(!scan||!await canAccessScan(q,scan))return err(r,404,'not_found','Scan not found.');
   const [account,user]=await Promise.all([findOne('accounts',scoped(q,{id:scan.accountId})),scan.requestedBy?findOne('users',{id:scan.requestedBy,'memberships.tenantId':q.ctx.tenantId}):null]);
   const results=await findMany('scanResults',scoped(q,{scanId:scan.id}));
-  r.json(item({scan,account,requestedByName:user?.name||'Schedule',results}));
+  const canRetry=scan.status==='failed'&&account.status!=='disconnected'&&await canRunScanForAccount(q,account);
+  r.json(item({scan,account,requestedByName:user?.name||'Schedule',results,canRetry}));
+});
+app.post('/v1/scans/:id/retry',async(q,r)=>{
+  if(!can(q.ctx.role,'scans.run')&&!can(q.ctx.role,'scans.run_own'))return deny(r);
+  const scan=await findOne('scans',scoped(q,{id:q.params.id}));
+  if(!scan||!await canAccessScan(q,scan))return err(r,404,'not_found','Scan not found.');
+  if(scan.status!=='failed')return err(r,409,'scan_not_failed','Only failed scans can be retried.');
+  const account=await findOne('accounts',scoped(q,{id:scan.accountId}));
+  if(!account)return err(r,404,'not_found','Account was not found.');
+  if(!await canRunScanForAccount(q,account))return deny(r,'Cloud engineers can retry only scans for accounts they own or accounts with findings assigned to them.');
+  if(account.status==='disconnected')return err(r,409,'account_disconnected','Reconnect this fictional account before retrying.');
+  r.status(201).json(item(await runSimulatedScan(q,account,{retryOf:scan.id})));
 });
 app.get('/v1/scans/:id/results',async(q,r)=>{if(!can(q.ctx.role,'scans.read')&&!can(q.ctx.role,'scans.read_own'))return deny(r);const scan=await findOne('scans',scoped(q,{id:q.params.id}));if(!scan||!await canAccessScan(q,scan))return err(r,404,'not_found','Scan not found.');r.json(list(await findMany('scanResults',scoped(q,{scanId:scan.id}))));});
 

@@ -126,6 +126,8 @@ export interface ScanRun {
   log: { t: string; level: "info" | "warn" | "error"; msg: string }[];
   requestedBy?: string;
   progress?: number;
+  errorMessage?: string;
+  retryOf?: string;
 }
 
 export type FindingStatus = "open" | "in_progress" | "remediation_applied" | "resolved" | "risk_accepted";

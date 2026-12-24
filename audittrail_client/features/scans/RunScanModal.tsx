@@ -12,7 +12,7 @@ import { canOn } from "@/lib/permissions";
 export function RunScanModal({ open, onClose, accountId }: { open: boolean; onClose: () => void; accountId?: string }) {
   const { data } = useQuery(["accounts"], () => accountsApi.list(), { enabled: open });
   const { role, user } = useApp();
-  const accounts = (data?.data ?? []).filter((a) => a.status !== "disconnected" && canOn(role, "scans.run", a.ownerId === user?.id));
+  const accounts = (data?.data ?? []).filter((a) => a.status !== "disconnected" && canOn(role, "scans.run", a.ownerId === user?.id || role === "cloud_engineer"));
   const [sel, setSel] = useState(accountId ?? "");
   const [busy, setBusy] = useState(false);
   const { push } = useToast();
@@ -24,7 +24,7 @@ export function RunScanModal({ open, onClose, accountId }: { open: boolean; onCl
     setBusy(true);
     try {
       const r = await scansApi.start(sel);
-      push({ tone: "success", title: `Scan ${r.data.id} started`, body: `${chosen?.name} · results in about 10 seconds.`, action: { label: "Watch progress", onClick: () => router.push(`/scans/${r.data.id}`) } });
+      push({ tone: r.data.status === "failed" ? "error" : "success", title: r.data.status === "failed" ? `Scan ${r.data.id} failed` : `Scan ${r.data.id} completed`, body: r.data.errorMessage ?? `${chosen?.name} · ${r.data.checksRun} checks evaluated.`, action: { label: "View scan", onClick: () => router.push(`/scans/${r.data.id}`) } });
       onClose();
     } catch (e) {
       push({ tone: "error", title: "Scan didn't start", body: isApiError(e) ? e.message : undefined });
