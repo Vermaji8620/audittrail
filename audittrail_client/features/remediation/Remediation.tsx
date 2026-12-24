@@ -16,14 +16,14 @@ export function RemediationPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const groups = useMemo(() => (data?.data.groups ?? []).filter((g) => !q || `${g.check.id} ${g.check.title}`.toLowerCase().includes(q.toLowerCase())), [data, q]);
-  const group = groups.find((g) => g.check.id === active) ?? groups[0];
-  useEffect(() => { if (group) setSelected(new Set(group.findings.map((f) => f.id))); }, [group?.check.id, group?.findings.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const group = groups.find((g) => g.key === active) ?? groups[0];
+  useEffect(() => { if (group) setSelected(new Set(group.findings.map((f) => f.id))); }, [group?.key, group?.findings.length]); // eslint-disable-line react-hooks/exhaustive-deps
   if (loading && !data) return <PageSkeleton />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   const history = data?.data.history ?? [];
   return (
     <PageTransition>
-      <PageHeader title="Remediation" description="Fix one misconfiguration across every affected resource at once. Scripts are generated for your pipeline; a scan verifies each fix." crop="remediation" />
+      <PageHeader title="Remediation" description="Fix one misconfiguration across every affected resource at once. Apply a simulated change and verify it with a scan." crop="remediation" />
       {groups.length === 0 && !q ? <Card><EmptyState icon="check-circle" title="Nothing to fix right now" body="Every open finding you can act on is in progress elsewhere, or there are no open findings with a scripted fix." /></Card> : (
         <div className="grid gap-5 xl:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
           <Card className="flex max-h-[760px] flex-col">
@@ -31,9 +31,9 @@ export function RemediationPage() {
             <div className="px-4 pb-3"><Input type="search" aria-label="Filter checks" placeholder="Filter checks" value={q} onChange={(e) => setQ(e.target.value)} /></div>
             <ul className="min-h-0 flex-1 overflow-y-auto border-t border-line" aria-label="Checks">
               {groups.map((g) => (
-                <li key={g.check.id}>
-                  <button type="button" onClick={() => setActive(g.check.id)} aria-current={group?.check.id === g.check.id || undefined}
-                    className={cx("flex w-full flex-col gap-1 border-b border-line px-4 py-3 text-left transition-colors", group?.check.id === g.check.id ? "bg-brand-50" : "hover:bg-canvas")}>
+                <li key={g.key}>
+                  <button type="button" onClick={() => setActive(g.key)} aria-current={group?.key === g.key || undefined}
+                    className={cx("flex w-full flex-col gap-1 border-b border-line px-4 py-3 text-left transition-colors", group?.key === g.key ? "bg-brand-50" : "hover:bg-canvas")}>
                     <span className="flex items-center gap-2"><Mono className="text-[12px] text-ink-500">{g.check.id}</Mono>{!hasTemplate(g.check.id) && <Badge>Guided</Badge>}<span className="tnum ml-auto text-[13px] font-semibold">{g.findings.length}</span></span>
                     <span className="text-sm text-ink-900">{g.check.title}</span>
                     <span className="flex items-center gap-2"><ProviderChip provider={g.check.provider} /><SeverityChip severity={g.check.severity} /></span>
@@ -65,7 +65,7 @@ export function RemediationPage() {
                   </table>
                 </div>
               </Card>
-              <RemediationPanel key={`${group.check.id}-${[...selected].sort().join(",")}`} checkId={group.check.id} findingIds={[...selected]} owns provider={group.check.provider} title={`Combined fix for ${selected.size} resource${selected.size === 1 ? "" : "s"}`} />
+              <RemediationPanel key={`${group.key}-${[...selected].sort().join(",")}`} existing={history.find(r => r.status === "generated" && r.findingIds.length === selected.size && r.findingIds.every(id => selected.has(id)))} checkId={group.check.id} findingIds={[...selected]} owns provider={group.check.provider} title={`Combined fix for ${selected.size} resource${selected.size === 1 ? "" : "s"}`} />
             </div>
           )}
         </div>

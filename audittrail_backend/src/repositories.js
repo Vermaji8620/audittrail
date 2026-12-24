@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoClient } from 'mongodb';
 
 const collectionNames = {
@@ -5,6 +6,13 @@ const collectionNames = {
   remediations:'remediations',exceptions:'exceptions',evidence:'evidence',packages:'packages',auditEvents:'audit_events',
   notifications:'notifications',settings:'settings',reports:'reports',verifications:'verifications',resetTokens:'reset_tokens',rateLimits:'rate_limits',sessions:'sessions',invitations:'invitations',meta:'workspace_meta',
 };
+const transactions = new AsyncLocalStorage();
+const optionsFor = options => ({...options, session: transactions.getStore()});
+export async function atomic(work) {
+  if (testAdapter) return testAdapter.atomic ? testAdapter.atomic(work) : work();
+  if (transactions.getStore()) return work();
+  return client.withSession(session => session.withTransaction(() => transactions.run(session, work)));
+}
 let client;
 let database;
 let opening;
@@ -34,17 +42,17 @@ function collection(name){
   return database.collection(mapped);
 }
 export function setTestRepositoryAdapter(adapter){if(process.env.NODE_ENV!=='test')throw new Error('Test repositories are available only in NODE_ENV=test.');testAdapter=adapter;}
-export async function findMany(name,filter={},options={}){if(testAdapter)return testAdapter.findMany(name,filter,options);return (await collection(name).find(filter,options).toArray()).map(clean);}
-export async function findOne(name,filter){if(testAdapter)return testAdapter.findOne(name,filter);const doc=await collection(name).findOne(filter);return doc?clean(doc):null;}
-export async function insert(name,doc){if(testAdapter)return testAdapter.insert(name,doc);const id=keyFor(name,doc);await collection(name).insertOne({...doc,_id:id});return doc;}
-export async function replace(name,doc){if(testAdapter)return testAdapter.replace(name,doc);const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},{upsert:true});return doc;}
-export async function update(name,filter,changes){if(testAdapter)return testAdapter.update(name,filter,changes);return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
-export async function updateMany(name,filter,changes){if(testAdapter)return testAdapter.updateMany(name,filter,changes);return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes});}
+export async function findMany(name,filter={},options={}){if(testAdapter)return testAdapter.findMany(name,filter,options);return (await collection(name).find(filter,optionsFor(options)).toArray()).map(clean);}
+export async function findOne(name,filter){if(testAdapter)return testAdapter.findOne(name,filter);const doc=await collection(name).findOne(filter,optionsFor());return doc?clean(doc):null;}
+export async function insert(name,doc){if(testAdapter)return testAdapter.insert(name,doc);const id=keyFor(name,doc);await collection(name).insertOne({...doc,_id:id},optionsFor());return doc;}
+export async function replace(name,doc){if(testAdapter)return testAdapter.replace(name,doc);const id=keyFor(name,doc);await collection(name).replaceOne({_id:id},{...doc,_id:id},optionsFor({upsert:true}));return doc;}
+export async function update(name,filter,changes){if(testAdapter)return testAdapter.update(name,filter,changes);return collection(name).updateOne(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes},optionsFor());}
+export async function updateMany(name,filter,changes){if(testAdapter)return testAdapter.updateMany(name,filter,changes);return collection(name).updateMany(filter,Object.hasOwn(changes,'$set')?changes:{$set:changes},optionsFor());}
 export async function findRateLimit(id){if(testAdapter)return testAdapter.findOne('rateLimits',{id});return collection('rateLimits').findOne({_id:id});}
 export async function incrementRateLimit(id,expiresAt){
   if(testAdapter){const existing=await testAdapter.findOne('rateLimits',{id});if(existing){await testAdapter.update('rateLimits',{id},{count:existing.count+1});return testAdapter.findOne('rateLimits',{id});}return testAdapter.insert('rateLimits',{id,count:1,expiresAt});}
   const target=collection('rateLimits');
-  try{return await target.findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt}},{upsert:true,returnDocument:'after'});}
+  try{return await target.findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt}},optionsFor({upsert:true,returnDocument:'after'}));}
   catch(error){if(error?.code!==11000)throw error;await target.updateOne({_id:id},{$inc:{count:1}});return target.findOne({_id:id});}
 }
 export async function remove(name,filter){return collection(name).deleteOne(filter);}
@@ -55,7 +63,7 @@ export async function nextId(prefix){
   if(!entityName)throw new Error(`Unknown ID prefix: ${prefix}`);
   const counters=collection('meta');
   while(true){
-    const result=await counters.findOneAndUpdate({_id:'counters'},{$inc:{[`value.${prefix}`]:1}},{upsert:true,returnDocument:'after'});
+    const result=await counters.findOneAndUpdate({_id:'counters'},{$inc:{[`value.${prefix}`]:1}},optionsFor({upsert:true,returnDocument:'after'}));
     // MongoDB driver versions may return the document directly or wrap it in a result.
     const document=result?.value?._id?result.value:result;
     const value=document?.value?.[prefix];
@@ -63,7 +71,7 @@ export async function nextId(prefix){
     const id=`${prefix}-${String(value).padStart(4,'0')}`;
     // A stale counter can point at IDs already present from a prior seed or deployment.
     // The atomic counter keeps concurrent allocations distinct; skip any occupied IDs.
-    if(!await collection(entityName).findOne({_id:id},{projection:{_id:1}}))return id;
+    if(!await collection(entityName).findOne({_id:id},optionsFor({projection:{_id:1}})))return id;
   }
 }
 export async function closeRepositories(){if(client)await client.close();client=undefined;database=undefined;opening=undefined;}

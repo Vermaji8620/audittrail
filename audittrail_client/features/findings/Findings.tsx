@@ -57,7 +57,7 @@ export function FindingsPage() {
   ], []);
 
   const bulkStatus = (rs: FindingRow[], status: FindingStatus, clear: () => void) => run(() => findingsApi.bulkUpdate(rs.map((r) => r.id), { status }), { success: `${rs.length} finding${rs.length > 1 ? "s" : ""} set to ${FINDING_STATUS[status]}` }).then((r) => r && clear());
-  const actionable = (rs: FindingRow[]) => rs.filter((r) => r.status !== "resolved" && r.status !== "risk_accepted");
+  const actionable = (rs: FindingRow[]) => rs.filter((r) => r.status === "open" || r.status === "in_progress");
   const set = (k: keyof typeof f) => (v: string) => setF((x) => ({ ...x, [k]: v }));
 
   return (
@@ -134,9 +134,10 @@ export function FindingDetailPage({ id }: { id: string }) {
       <PageHeader eyebrow={<span className="flex items-center gap-2"><Mono>{f.id}</Mono><ProviderChip provider={f.provider} /><SeverityChip severity={f.severity} /></span>} title={d.check.title} crop="findings"
         description={<span className="flex flex-wrap items-center gap-2"><FindingStatusBadge status={f.status} />{f.open && <span className={cx(f.overdue && "font-semibold text-danger-700")}>Due {fmtDate(f.due)}{f.overdue ? " · overdue" : ""}</span>}</span>}
         actions={<>
-          {canStatus && !closed && f.status !== "in_progress" && <Button icon="clock" loading={pending} onClick={() => run(() => findingsApi.update(f.id, { status: "in_progress" }), { success: "Marked in progress" })}>Mark in progress</Button>}
-          {canStatus && !closed && f.status !== "open" && <Button variant="ghost" onClick={() => run(() => findingsApi.update(f.id, { status: "open" }), { success: "Set to Open" })}>Set to Open</Button>}
-          {canOn(role, "exceptions.request", d.owns) && !closed && !pendingException && <Button icon="exception" onClick={() => setExcOpen(true)}>Request exception</Button>}
+          {canStatus && !closed && f.status !== "remediation_applied" && f.status !== "in_progress" && <Button icon="clock" loading={pending} onClick={() => run(() => findingsApi.update(f.id, { status: "in_progress" }), { success: "Marked in progress" })}>Mark in progress</Button>}
+          {canStatus && !closed && f.status !== "remediation_applied" && f.status !== "open" && <Button variant="ghost" onClick={() => run(() => findingsApi.update(f.id, { status: "open" }), { success: "Set to Open" })}>Set to Open</Button>}
+          {can(role, "evidence.add") && d.controls.length > 0 && <Link href={`/evidence?add=${encodeURIComponent(d.controls[0].id)}&finding=${id}${f.resolvedScanId ? "&scan=" + f.resolvedScanId : ""}`}>{f.resolvedScanId ? "Generate scan evidence" : "Add evidence"}</Link>}
+          {canOn(role, "exceptions.request", d.owns) && !closed && f.status !== "remediation_applied" && !pendingException && <Button icon="exception" onClick={() => setExcOpen(true)}>Request exception</Button>}
           <ButtonLink href={`/checks/${d.check.id}`} variant="ghost" icon="check">View check</ButtonLink>
         </>} />
       {f.status === "remediation_applied" && <div className="mb-5"><Callout tone="info" title="Waiting for verification">The next scan of {d.account.name} checks the fix. <Link href={`/accounts/${d.account.id}`}>Run a scan now</Link> to verify it sooner.</Callout></div>}
@@ -148,7 +149,7 @@ export function FindingDetailPage({ id }: { id: string }) {
             <DefList items={[
               ["Resource", d.resource.name], ["Type", d.resource.type],
               ["Identifier", <Mono key="id" className="break-all">{d.resource.id}</Mono>], ["Account", <Link key="a" href={`/accounts/${d.account.id}`}>{d.account.name}</Link>],
-              ["Region", <Mono key="r">{d.resource.region}</Mono>], ["Tags", Object.entries(d.resource.tags).map(([k, v]) => `${k}=${v}`).join(", ")],
+              ["Region", <Mono key="r">{d.resource.region}</Mono>], ["Tags", Object.entries(d.resource.tags ?? {}).map(([k, v]) => `${k}=${v}`).join(", ")],
               ["First seen", fmtDateTime(f.firstSeen)], ["Last seen", fmtDateTime(f.lastSeen)],
             ]} />
           </Card>
@@ -159,7 +160,7 @@ export function FindingDetailPage({ id }: { id: string }) {
             <h3 className="mb-2 mt-4 text-sm font-semibold">Mapped controls</h3>
             <ul className="flex flex-wrap gap-2">{d.controls.map((c) => <li key={c.id}><Link href={`/frameworks/${c.framework}/controls/${encodeURIComponent(c.id)}`} className="inline-flex items-center gap-1 rounded-full border border-line-strong px-2.5 py-0.5 font-mono text-[12px] text-ink-900 no-underline hover:border-brand-400">{c.framework.startsWith("CIS") ? "CIS " : ""}{c.ref}</Link></li>)}</ul>
           </Card>
-          {d.check.remediation && !closed && <RemediationPanel checkId={d.check.id} findingIds={[f.id]} existing={d.remediation} owns={d.owns} provider={d.check.provider} />}
+          {d.check.remediation && !closed && canOn(role, "remediation.generate", d.owns) && <RemediationPanel checkId={d.check.id} findingIds={[f.id]} existing={d.remediation} owns={d.owns} provider={d.check.provider} />}
         </div>
         <div className="flex min-w-0 flex-col gap-5">
           <Card className="p-5">

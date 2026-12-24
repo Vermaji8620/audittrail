@@ -15,7 +15,7 @@ const credentials={
   viewer:['USR-viewer','viewer@example.test'],
 };
 const testPassword='isolated-test-password';
-const check=CHECKS[0];
+const check=CHECKS.find(c=>c.provider==='aws'&&c.remediation&&!['AT-AWS-S3-001','AT-AWS-S3-004','AT-AWS-CT-001'].includes(c.id));
 const control=CONTROLS.find(value=>value.framework==='SOC2');
 const makeUser=([id,email],role)=>({id,email,name:role,status:'active',emailVerified:true,password:testPassword,memberships:[{tenantId,role}]});
 const fixture={
@@ -47,8 +47,8 @@ const fixture={
   ],
   scanResults:[],exceptions:[{id:'EXC-approved',tenantId,findingIds:['FND-owned'],status:'approved',expiresAt:new Date(Date.now()+86400000).toISOString()}],
   remediations:[{id:'REM-assigned',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'},{id:'REM-cloud',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'}],
-  evidence:[{id:'EVD-shared',tenantId,controlIds:[control.id],title:'Approved sample',kind:'manual',versions:[{status:'approved'}]},{id:'EVD-cloud',tenantId,controlIds:[control.id],title:'Team member sample',kind:'manual',collectorId:'USR-cloud',versions:[{status:'submitted'}]}],
-  packages:[{id:'AUD-shared',tenantId,framework:'SOC2',status:'shared',auditorUserIds:['USR-auditor']}],
+  evidence:[{id:'EVD-shared',tenantId,controlIds:[control.id],title:'Approved sample',kind:'manual',periodStart:'2026-01-01',periodEnd:'2026-12-31',versions:[{version:1,status:'approved'}]},{id:'EVD-cloud',tenantId,controlIds:[control.id],title:'Team member sample',kind:'manual',collectorId:'USR-cloud',versions:[{status:'submitted'}]}],
+  packages:[{id:'AUD-shared',tenantId,framework:'SOC2',periodStart:'2026-01-01',periodEnd:'2026-12-31',evidenceVersions:[{id:'EVD-shared',version:1}],status:'shared',auditorUserIds:['USR-auditor']}],
   settings:[{tenantId,sla:{critical:7,high:30,medium:90,low:180}}],auditEvents:[],rateLimits:[],sessions:[],
 };
 
@@ -71,11 +71,19 @@ function matchesValue(values,expected){
 function matches(doc,filter={}){return Object.entries(filter||{}).every(([path,expected])=>matchesValue(pathValues(doc,path),expected));}
 function setPath(target,path,value){const parts=path.split('.');let current=target;for(const part of parts.slice(0,-1)){if(part==='$'){continue;}current=current[part]??=(/^(\d+)$/.test(parts[parts.indexOf(part)+1]||'')?[]:{});}current[parts.at(-1)]=value;}
 const adapter={
+  async atomic(work){
+    const snapshot=structuredClone(fixture);
+    try{return await work();}catch(error){
+      for(const key of Object.keys(fixture))delete fixture[key];
+      Object.assign(fixture,snapshot);
+      throw error;
+    }
+  },
   async findMany(name,filter={},options={}){let rows=(fixture[name]||[]).filter(doc=>matches(doc,filter));if(options.sort){const [[field,direction]]=Object.entries(options.sort);rows=[...rows].sort((a,b)=>String(a[field]??'').localeCompare(String(b[field]??''))*direction);}return structuredClone(rows);},
   async findOne(name,filter={}){const row=(fixture[name]||[]).find(doc=>matches(doc,filter));return row?structuredClone(row):null;},
   async insert(name,doc){fixture[name]??=[];fixture[name].push(structuredClone(doc));return doc;},
   async replace(name,doc){fixture[name]??=[];const index=fixture[name].findIndex(value=>value.id===doc.id);if(index<0)fixture[name].push(structuredClone(doc));else fixture[name][index]=structuredClone(doc);return doc;},
-  async update(name,filter,changes){let matchedCount=0;for(const row of fixture[name]||[]){if(!matches(row,filter))continue;matchedCount++;for(const [key,value] of Object.entries(changes.$set||changes)){if(key.includes('.$.')){const [arrayName,,...rest]=key.split('.');const index=(row[arrayName]||[]).findIndex(item=>filter[`${arrayName}.tenantId`]===item.tenantId);if(index>=0)setPath(row[arrayName][index],rest.join('.'),value);}else setPath(row,key,value);}}return {matchedCount};},
+  async update(name,filter,changes){let matchedCount=0;for(const row of fixture[name]||[]){if(!matches(row,filter))continue;matchedCount++;for(const key of Object.keys(changes.$unset||{}))delete row[key];for(const [key,value] of Object.entries(changes.$set||changes)){if(key.includes('.$.')){const [arrayName,,...rest]=key.split('.');const index=(row[arrayName]||[]).findIndex(item=>filter[`${arrayName}.tenantId`]===item.tenantId);if(index>=0)setPath(row[arrayName][index],rest.join('.'),value);}else setPath(row,key,value);}}return {matchedCount};},
   async updateMany(name,filter,changes){let matchedCount=0;for(const row of fixture[name]||[])if(matches(row,filter)){matchedCount++;for(const [key,value] of Object.entries(changes.$set||changes))setPath(row,key,value);}return {matchedCount};},
   async nextId(prefix){adapter.counter=(adapter.counter||0)+1;return `${prefix}-TEST-${adapter.counter}`;},
 };
@@ -191,11 +199,16 @@ test('scan starts and remediation application honor role and ownership limits',a
   assert.equal(scan.status,201,'security engineer can scan an organization account');
   const created=await request(security,'/v1/remediations',{method:'POST',body:{checkId:check.id,findingIds:['FND-assigned']}});
   assert.equal(created.status,201,'security engineer can create eligible simulated remediation');
-  assert.equal((await request(security,'/v1/remediations/REM-assigned/applied',{method:'POST',body:{}})).status,200,'security engineer can apply simulated remediation');
+  assert.equal((await request(security,'/v1/remediations/'+created.body.data.id+'/applied',{method:'POST',body:{}})).status,200,'security engineer can apply simulated remediation');
   await request(security,'/v1/auth/sessions/current',{method:'DELETE'});
   const cloud=await signIn('cloud_engineer');
   assert.equal((await request(cloud,'/v1/accounts/ACC-owned/scans',{method:'POST',body:{}})).status,201,'cloud engineer can scan an owned account');
-  assert.equal((await request(cloud,'/v1/remediations/REM-cloud/applied',{method:'POST',body:{}})).status,200,'cloud engineer can apply remediation on assigned finding');
+  assert.equal((await request(cloud,'/v1/remediations/REM-cloud/applied',{method:'POST',body:{}})).status,409);
+  const newFinding={...fixture.findings.find(f=>f.id==='FND-owned'),id:'FND-cloud-fix',status:'open',history:[]};
+  fixture.findings.push(newFinding);
+  const ownFix=await request(cloud,'/v1/remediations',{method:'POST',body:{checkId:check.id,findingIds:['FND-cloud-fix']}});
+  assert.equal(ownFix.status,201);
+  assert.equal((await request(cloud,'/v1/remediations/'+ownFix.body.data.id+'/applied',{method:'POST',body:{}})).status,200,'cloud engineer can apply remediation on assigned finding');
   await request(cloud,'/v1/auth/sessions/current',{method:'DELETE'});
   for(const role of ['compliance_manager','viewer','auditor']){
     const session=await signIn(role);
@@ -246,12 +259,12 @@ test('evidence submission is available to team and compliance roles; auditors re
   const nonOrgControl=CONTROLS.find(value=>value.framework!=='SOC2');
   assert.equal((await request(invalid,'/v1/evidence',{method:'POST',body:{controlIds:[nonOrgControl.id],title:'Foreign control',periodStart:'2026-01-01',periodEnd:'2026-12-31'}})).status,422);
   await request(invalid,'/v1/auth/sessions/current',{method:'DELETE'});
-  const cloud=await signIn('cloud_engineer');const own=(await request(cloud,'/v1/evidence')).body.data;
+  const cloud=await signIn('cloud_engineer');const own=(await request(cloud,'/v1/evidence')).body.data.items;
   assert.ok(own.length>=1);assert.ok(own.every(row=>row.collectorId==='USR-cloud'));
   assert.equal(own.some(row=>row.id==='EVD-shared'),false);
   await request(cloud,'/v1/auth/sessions/current',{method:'DELETE'});
   const auditor=await signIn('auditor');const result=await request(auditor,'/v1/evidence');
-  assert.equal(result.status,200);assert.deepEqual(result.body.data.map(row=>row.id),['EVD-shared']);
+  assert.equal(result.status,200);assert.deepEqual(result.body.data.items.map(row=>row.id),['EVD-shared']);
   assert.equal((await request(auditor,'/v1/evidence',{method:'POST',body:{controlIds:[control.id],title:'Not allowed',periodStart:'2026-01-01',periodEnd:'2026-12-31'}})).status,403);
   await request(auditor,'/v1/auth/sessions/current',{method:'DELETE'});
 });
@@ -280,4 +293,112 @@ test('membership delegation is owner-only and rejects self or peer-owner edits',
     assert.equal((await request(session,'/v1/users/invitations',{method:'POST',body:{email:'new@example.test',role:'viewer'}})).status,403,`${role} cannot invite members`);
     await request(session,'/v1/auth/sessions/current',{method:'DELETE'});
   }
+});
+
+test('finding edits, exception decisions, audit history and notifications are scoped and persistent',async()=>{
+  const owner=await signIn('owner'),reviewer=await signIn('compliance_manager'),cloud=await signIn('cloud_engineer');
+  const id='FND-workflow';
+  fixture.findings.push({...fixture.findings[0],id,status:'open',history:[],assigneeId:'USR-owner'});
+  const patch=(session,body)=>request(session,'/v1/findings',{method:'PATCH',body:{ids:[id],...body}});
+  for(const status of ['resolved','remediation_applied'])assert.equal((await patch(owner,{status})).status,422);
+  assert.equal((await patch(owner,{dueOverride:'2026-02-30'})).status,422);
+  assert.equal((await patch(owner,{ids:[id,'FND-foreign'],status:'in_progress'})).status,404);
+  assert.equal((await patch(owner,{assigneeId:'USR-cloud',dueOverride:'2025-01-01',comment:'Investigating'})).status,200);
+  assert.equal((await patch(cloud,{dueOverride:null})).status,403);
+  assert.equal((await patch(cloud,{status:'in_progress'})).status,200);
+  const detail=(await request(owner,'/v1/findings/'+id)).body.data.finding;
+  assert.equal(detail.overdue,true);
+  assert.equal(detail.history.length,4);
+  const inbox=(await request(cloud,'/v1/notifications')).body.data;
+  assert.equal(inbox.filter(n=>n.body.includes(id)&&n.title==='Overdue finding').length,1);
+  assert.equal((await request(cloud,'/v1/notifications')).body.data.length,inbox.length);
+  const notification=inbox.find(n=>n.body.includes(id));
+  assert.equal((await request(owner,'/v1/notifications/'+notification.id+'/read',{method:'POST',body:{}})).status,404);
+  assert.equal((await request(cloud,'/v1/notifications/'+notification.id+'/read',{method:'POST',body:{}})).status,200);
+  assert.equal((await request(cloud,'/v1/notifications/read-all',{method:'POST',body:{}})).status,200);
+  assert.ok((await request(cloud,'/v1/notifications')).body.data.every(n=>n.read));
+  assert.equal((await patch(owner,{dueOverride:null})).status,200);
+  const input={findingIds:[id],justification:'A fictional business dependency requires a temporary exception.',compensatingControl:'Monthly manual control review',expiresAt:new Date(Date.now()+3*86400000).toISOString()};
+  const submit=()=>request(cloud,'/v1/exceptions',{method:'POST',body:input});
+  const created=await submit();
+  assert.equal(created.status,201);
+  assert.equal((await submit()).status,409);
+  const decide=(session,ex,decision,note)=>request(session,'/v1/exceptions/'+ex+'/decision',{method:'POST',body:{decision,note}});
+  assert.equal((await decide(cloud,created.body.data.id,'approved')).status,403);
+  assert.equal((await decide(reviewer,created.body.data.id,'rejected','no')).status,422);
+  assert.equal((await decide(reviewer,created.body.data.id,'rejected','Insufficient justification')).status,200);
+  const next=await submit();
+  assert.equal((await decide(owner,next.body.data.id,'approved')).status,200);
+  assert.equal((await decide(reviewer,next.body.data.id,'approved')).status,409);
+  assert.equal((await request(owner,'/v1/findings/'+id)).body.data.finding.status,'risk_accepted');
+  fixture.exceptions.find(e=>e.id===next.body.data.id).expiresAt='2000-01-01';
+  assert.equal((await request(owner,'/v1/findings/'+id)).body.data.finding.status,'in_progress');
+  assert.equal((await request(owner,'/v1/exceptions/'+next.body.data.id)).body.data.exception.status,'expired');
+  assert.ok((await request(owner,'/v1/audit-log?entity='+id)).body.data.length>=5);
+  assert.equal((await request(cloud,'/v1/audit-log')).status,403);
+});
+test('simulated remediation verifies only the targeted resource and keeps the original snapshot',async()=>{
+  const security=await signIn('security_engineer');
+  const checks=CHECKS.filter(c=>c.provider==='aws').slice(0,20);
+  const account={id:'ACC-0001',tenantId,ownerId:'USR-owner',status:'connected',provider:'aws',name:'Walkthrough',checkOverrides:Object.fromEntries(checks.map((c,i)=>[c.id,i<18?'passed':'failed']))};
+  fixture.accounts.push(account);
+  fixture.resources.push({id:'RES-demo',tenantId,accountId:account.id,name:'Demo bucket'});
+  const scan=()=>request(security,'/v1/accounts/ACC-0001/scans',{method:'POST',body:{}});
+  const baseline=(await scan()).body.data;
+  assert.deepEqual(baseline.resultSummary,{passed:18,failed:2,pending:0,excluded:0});
+  const finding=fixture.findings.find(f=>f.accountId===account.id&&f.checkId===checks[18].id);
+  const input={checkId:finding.checkId,findingIds:[finding.id],format:'terraform'};
+  const preview=await request(security,'/v1/remediations/preview',{method:'POST',body:input});
+  assert.equal(preview.status,200);
+  assert.equal((await request(security,'/v1/remediations',{method:'POST',body:{...input,previewHash:'stale'}})).status,409);
+  const created=await request(security,'/v1/remediations',{method:'POST',body:{...input,previewHash:preview.body.data.previewHash}});
+  assert.equal(created.body.data.script,preview.body.data.script);
+  const apply=()=>request(security,'/v1/remediations/'+created.body.data.id+'/applied',{method:'POST',body:{}});
+  assert.equal((await apply()).status,200);
+  assert.equal((await apply()).status,409);
+  assert.equal(fixture.findings.find(f=>f.id===finding.id).status,'remediation_applied');
+  const verified=(await scan()).body.data;
+  assert.deepEqual(verified.resultSummary,{passed:19,failed:1,pending:0,excluded:0});
+  assert.equal(fixture.findings.find(f=>f.id===finding.id).resolvedScanId,verified.id);
+  assert.equal(fixture.remediations.find(r=>r.id===created.body.data.id).status,'verified');
+  assert.deepEqual((await request(security,'/v1/scans/'+baseline.id)).body.data.scan.resultSummary,baseline.resultSummary);
+  const mapped=CONTROLS.find(c=>c.checkIds.includes(finding.checkId));
+  assert.ok(mapped);
+  fixture.organizations[0].frameworks.push(mapped.framework);
+  const evidence=await request(security,'/v1/evidence',{method:'POST',body:{findingId:finding.id,scanId:verified.id,controlIds:[mapped.id],title:'Verified sample',periodStart:'2024-01-01',periodEnd:'2030-01-01'}});
+  assert.equal(evidence.status,201);
+  assert.equal(evidence.body.data.versions[0].hasFile,true);
+});
+test('evidence rejection, resubmission, approval and package sharing restrict downloads to the exact version',async()=>{
+  const owner=await signIn('owner'),reviewer=await signIn('compliance_manager'),auditor=await signIn('auditor'),viewer=await signIn('viewer');
+  const input={controlIds:[control.id],title:'Sample evidence',periodStart:'2026-01-01',periodEnd:'2026-12-31',fileName:'sample.txt',content:Buffer.from('First sample').toString('base64')};
+  const post=(session,path,body)=>request(session,path,{method:'POST',body});
+  const result=await post(owner,'/v1/evidence',input);
+  assert.equal(result.status,201);
+  assert.equal((await post(owner,'/v1/evidence',input)).status,409);
+  assert.equal((await post(owner,'/v1/evidence',{...input,fileName:'sample.pdf'})).status,422);
+  assert.equal((await post(owner,'/v1/evidence',{...input,findingId:'FND-foreign'})).status,404);
+  const id=result.body.data.id,path='/v1/evidence/'+id+'/versions/';
+  assert.equal(result.body.data.versions[0].content,undefined);
+  assert.equal((await post(owner,path+'1/decision',{decision:'approved'})).status,403);
+  assert.equal((await post(viewer,path+'1/decision',{decision:'approved'})).status,403);
+  assert.equal((await post(reviewer,path+'1/decision',{decision:'rejected',note:'Needs more detail'})).status,200);
+  const content=Buffer.from('Revised sample').toString('base64');
+  assert.equal((await post(owner,path.slice(0,-1),{previousVersion:1,fileName:'updated.txt',content})).status,201);
+  assert.equal((await post(owner,path+'2/submit',{})).status,200);
+  assert.equal((await post(reviewer,path+'2/decision',{decision:'approved'})).status,200);
+  assert.equal((await request(auditor,path+'2/file')).status,404);
+  const pkg=await post(reviewer,'/v1/packages',{framework:'SOC2',name:'Review package',auditType:'Type II',periodStart:input.periodStart,periodEnd:input.periodEnd,auditorFirm:'Demo',auditorContact:''});
+  assert.equal(pkg.status,201);
+  const url='/v1/packages/'+pkg.body.data.id;
+  const record=fixture.packages.find(p=>p.id===pkg.body.data.id);
+  record.excludedControlIds=CONTROLS.filter(c=>c.framework==='SOC2'&&c.id!==control.id).map(c=>c.id);
+  for(const status of ['in_review','ready'])assert.equal((await request(reviewer,url,{method:'PATCH',body:{status}})).status,200);
+  assert.equal((await post(reviewer,url+'/share',{auditorUserIds:['USR-auditor']})).status,200);
+  assert.equal((await request(auditor,path+'1/file')).status,404);
+  assert.equal((await request(auditor,path+'2/file')).body.data.content,content);
+  assert.equal((await request(auditor,'/v1/evidence/'+id)).body.data.versions.length,1);
+  fixture.evidence.find(e=>e.id===id).collectedAt='2020-01-01T00:00:00.000Z';
+  assert.equal((await post(reviewer,url+'/share',{auditorUserIds:[]})).status,200);
+  assert.equal((await request(auditor,path+'2/file')).status,404);
 });

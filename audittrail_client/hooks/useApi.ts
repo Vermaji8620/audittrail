@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ApiError } from "@/types";
+import { readSession } from "@/services/session";
 import { getVersion, subscribe } from "@/services/db";
 import { API_DATA_CHANGED_EVENT, isApiError } from "@/services/http";
 
@@ -18,7 +19,8 @@ export function useQuery<T>(key: unknown[], fn: () => Promise<T>, opts: { enable
   const seq = useRef(0);
   const fnRef = useRef(fn);
   fnRef.current = fn;
-  const keyStr = JSON.stringify(key);
+  const session = readSession();
+  const keyStr = JSON.stringify([session?.tenantId, session?.userId, session?.role, key]);
   const hasData = useRef(false);
   const lastKey = useRef(keyStr);
 
@@ -26,7 +28,7 @@ export function useQuery<T>(key: unknown[], fn: () => Promise<T>, opts: { enable
     const id = ++seq.current;
     const keyChanged = lastKey.current !== keyStr;
     lastKey.current = keyStr;
-    setState((s) => ({ ...s, loading: !hasData.current || keyChanged, refreshing: hasData.current && !keyChanged, error: undefined }));
+    setState((s) => ({ ...(keyChanged ? {} : s), loading: !hasData.current || keyChanged, refreshing: hasData.current && !keyChanged, error: undefined }));
     fnRef.current().then(
       (data) => { if (id === seq.current) { hasData.current = true; setState({ data, loading: false, refreshing: false }); } },
       (e) => { if (id === seq.current) setState((s) => ({ ...s, loading: false, refreshing: false, error: isApiError(e) ? e : { status: 500, code: "error", message: "Something went wrong." } })); },
@@ -47,5 +49,5 @@ export function useQuery<T>(key: unknown[], fn: () => Promise<T>, opts: { enable
     return () => clearTimeout(t);
   }, [version, enabled, run]);
 
-  return { ...state, refetch: run };
+  return { ...(lastKey.current === keyStr ? state : { loading: enabled, refreshing: false, data: undefined, error: undefined }), refetch: run };
 }

@@ -33,6 +33,6 @@ export function AuthGuard({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!canOpen(role, pathname)) return <AccessDenied inShell />;
-  return <>{children}</>;
+  if (!canOpen(role, pathname) || (pathname === "/audits/new" && role !== "owner" && role !== "compliance_manager")) return <AccessDenied inShell />;
+  return <div className="contents" key={JSON.stringify([tenant?.id, user?.id, role])}>{children}</div>;
 }

@@ -33,15 +33,15 @@ This map describes the current split between the client service layer in `auditt
 | `accountsApi.create`, `update`, `disconnect`, `reconnect` | `POST /v1/accounts`, `PATCH /v1/accounts/:id`, `POST /v1/accounts/:id/disconnect`, `POST /v1/accounts/:id/reconnect` | Same | Connected. Owner-only. All account reads and writes are scoped to the active organization resolved from the authenticated session. Creation assigns ownership to the signed-in owner; edits validate a replacement owner against active members of that organization. Mutations validate fields and record organization audit events. |
 | `scansApi.list`, `get`, `start` | `GET /v1/scans`, `GET /v1/scans/:id`, `POST /v1/accounts/:id/scans` | Same | Connected. Scan start runs through the API; provider scanning is simulated. |
 | `findingsApi.list`, `get`, `bulkUpdate` | `GET /v1/findings`, `GET /v1/findings/:id`, `PATCH /v1/findings` | Same | Connected. Reads and updates are organization-scoped; assignment/status rules are enforced server-side. |
-| `remediationApi.queue`, `preview`, `create`, `markApplied` | `GET /v1/remediation/queue`, `POST /v1/remediations/preview`, `POST /v1/remediations`, `POST /v1/remediations/:id/applied` | Same | Backend routes exist. Client operations still use local handlers; end-to-end HTTP connection is pending. |
+| `remediationApi.queue`, `preview`, `create`, `markApplied` | `GET /v1/remediation/queue`, `POST /v1/remediations/preview`, `POST /v1/remediations`, `POST /v1/remediations/:id/applied` | Same | Connected. Queue returns groups by account and check plus scoped history. Preview returns a hash. Apply returns account IDs for verification. Only matching passing results resolve findings. |
 | `checksApi.list`, `get`, `setEnabled` | `GET /v1/checks`, `GET /v1/checks/:id`, `PATCH /v1/checks/:id` | `GET /v1/checks` | List route exists; detail and enable/disable routes are missing. Client remains local. |
 | `frameworksApi.list`, `get`, `control` | `GET /v1/frameworks`, `GET /v1/frameworks/:key`, `GET /v1/controls/:id` | `GET /v1/frameworks` | List route exists; detail and control routes are missing. Client remains local. |
-| `exceptionsApi.list`, `get`, `request`, `decide` | `GET /v1/exceptions`, `GET /v1/exceptions/:id`, `POST /v1/exceptions`, `POST /v1/exceptions/:id/decision` | — | Missing. Client remains local. |
-| `evidenceApi.list`, `create`, `remove` | `GET /v1/evidence`, `POST /v1/evidence`, `DELETE /v1/evidence/:id` | `GET /v1/evidence`, `POST /v1/evidence` | Backend list/create routes exist; client remains local. Delete, version/review workflow routes are missing. Period filtering is not applied by Express. |
-| `packagesApi.list`, `get`, `preview`, `create`, `update`, `share` | `GET /v1/packages`, `GET /v1/packages/:id`, `POST /v1/packages/preview`, `POST /v1/packages`, `PATCH /v1/packages/:id`, `POST /v1/packages/:id/share` | — | Missing. Client remains local. |
+| `exceptionsApi.list`, `get`, `request`, `decide` | `GET /v1/exceptions`, `GET /v1/exceptions/:id`, `POST /v1/exceptions`, `POST /v1/exceptions/:id/decision` | Same | Connected. |
+| `evidenceApi` | `GET /v1/evidence?period=YYYY-MM`, `POST /v1/evidence`, `GET /v1/evidence/:id`, `POST /v1/evidence/:id/versions`, `POST /v1/evidence/:id/versions/:version/submit`, `POST /v1/evidence/:id/versions/:version/decision`, `GET /v1/evidence/:id/versions/:version/file` | Same | Connected. List returns items, controls, coverage and frameworks. File data is available only through authorized version access. |
+| `packagesApi.list`, `get`, `preview`, `create`, `update`, `share` | `GET /v1/packages`, `GET /v1/packages/:id`, `POST /v1/packages/preview`, `POST /v1/packages`, `PATCH /v1/packages/:id`, `POST /v1/packages/:id/share` | Same | Connected. |
 | `dashboardApi.get` | `GET /v1/dashboard?period=...` | Same | Connected. Returns period, posture, findings, coverage, trends, provider/account and package summary data. |
-| `activityApi.list` | `GET /v1/audit-log` | — | Missing. |
-| `notificationsApi.list`, `markRead`, `markAllRead` | `GET /v1/notifications`, `POST /v1/notifications/:id/read`, `POST /v1/notifications/read-all` | — | Missing. |
+| `activityApi.list` | `GET /v1/audit-log` | Same | Connected. |
+| `notificationsApi.list`, `markRead`, `markAllRead` | `GET /v1/notifications`, `POST /v1/notifications/:id/read`, `POST /v1/notifications/read-all` | Same | Connected. |
 | `reportsApi.history`, `record`, `data` | `GET /v1/reports/history`, `POST /v1/reports/history`, `GET /v1/reports/data` | — | Missing. |
 | `usersApi.list`, `invite`, `update` | `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id` | Same | Connected. The list is scoped to the selected organization and includes unexpired pending invitations plus active and deactivated members. Invitation creation is limited to 10 per hour per owner/IP pair. Role changes update only that organization's membership; status changes affect the account globally and deactivation revokes active sessions. Self changes and removal of the last active owner are rejected. |
 | `settingsApi.get`, `update` | `GET /v1/settings`, `PATCH /v1/settings` | — | Missing. Client remains local. |
@@ -51,7 +51,7 @@ This map describes the current split between the client service layer in `auditt
 
 ## Backend route inventory
 
-Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-access`, `POST /v1/auth/sessions`, `DELETE /v1/auth/sessions/current`, `POST /v1/auth/invitations/accept`, public password-reset request/check/complete routes, `GET /v1/me`, `POST /v1/me/tenant`, `GET /v1/users`, `POST /v1/users/invitations`, `PATCH /v1/users/:id`, account list/detail/create/update/disconnect/reconnect, scan start/list/detail/results, findings list/detail/bulk update, checks list, frameworks list, remediation queue/preview/create/applied, evidence list/create, dashboard, and the explicit reset rejection route.
+See the route table above for the active client contracts. The API additionally exposes `GET /health`, `GET /v1/catalog`, `GET /v1/scans/:id/results` and `POST /v1/scans/:id/retry`.
 
 ## Authorization and deployment notes
 
@@ -59,7 +59,7 @@ Current routes include `GET /health`, `GET /v1/catalog`, `GET /v1/auth/quick-acc
 - Organization membership is checked when selecting a tenant; data routes scope records to that tenant.
 - Existing route permissions cover account/scan reads, scan starts, finding reads/updates, remediation routes, evidence routes, check/framework reads and dashboard reads. Cloud-engineer ownership/assignment limits and finding assignment permissions are enforced.
 - Invitation creation requires the `users.manage` capability. Invitation acceptance requires a valid, unused, unexpired token and activates the invited account only.
-- Routes that do not exist cannot enforce their planned role policies yet. Missing examples include account management, delegation limits, exceptions, check configuration and evidence review.
+- Report data and history, check configuration and delegated membership management remain separate work.
 - Resend invitation and password-reset delivery require `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and `NEXT_PUBLIC_APP_URL`; the sender domain must be verified with Resend.
 - Rate-limit counters are shared through MongoDB and expire automatically using a TTL index. Client IPs use Vercel's `x-vercel-forwarded-for` header when available and the socket address locally; the hash secret uses `RATE_LIMIT_SECRET` or the configured MongoDB URI.
 - Local, Preview and Production use the same MongoDB URI/database by design. There is no environment data partition. Session cookies are origin-scoped and secure in Production.
@@ -82,9 +82,22 @@ The project brief's role labels map to backend roles as follows: Administrator �
 | Remediation queue, preview, create, applied | Organization-wide | Denied | Organization-wide | Owned/assigned findings only | Denied | Denied |
 | `GET /v1/evidence` | Organization-wide | Organization-wide | Organization-wide | Own submissions only | Organization-wide | Approved evidence tied to audit packages explicitly shared with this auditor |
 | `POST /v1/evidence` | Submit | Submit | Submit | Submit sample evidence | Submit sample evidence | Denied |
+| Evidence review | Other contributors | Other contributors | Denied | Denied | Denied | Denied |
+| Exception request | Organization-wide | Organization-wide | Organization-wide | Owned or assigned | Denied | Denied |
+| Exception decisions | Other requesters | Other requesters | Denied | Denied | Denied | Denied |
+| Package management and sharing | Allowed | Allowed | Denied | Denied | Denied | Denied |
+| Activity | Organization-wide | Organization-wide | Organization-wide | Denied | Organization-wide | Denied |
+| Notifications | Own | Own | Own | Own | Own | Own active package shares |
 | `GET /v1/dashboard` | Organization-wide | Organization-wide | Organization-wide | Denied | Organization-wide | Denied |
 | User list, invitation, role/status change | Manage memberships; cannot edit self or another owner | Denied | Denied | Denied | Denied | Denied |
 
 All protected records must match the authenticated session's active organization. Cloud engineer ownership/assignment checks use records within that organization. User delegation is owner-only; a user cannot change their own role/status, non-owners cannot manage memberships, and an owner cannot change another owner's role/status. Global account status changes are rejected for users with memberships in multiple organizations because the current schema stores status at account level.
 
-Required policy for routes that do not yet exist (recorded, not implemented here): organization settings and account connections are owner-only; audit/evidence decisions and package management belong to owners and compliance managers; auditors can view/export only approved evidence explicitly shared with them; report export follows owner/compliance/security roles, with auditors limited to shared approved packages; activity is organization-scoped and unavailable to auditors; check configuration is owner/compliance-manager only. Any future delegated membership manager may only manage lower-privilege roles and may not self-promote or alter higher-privilege members. Evidence deletion/removal is owner-only if added and needs a separate authorization decision before implementation.
+General report export is limited to Owner, Compliance Manager and Security Engineer. Auditors can export explicitly shared approved evidence. Evidence removal requires a separate policy decision.
+
+## Workflow details
+
+- Finding edits validate the whole selection. Assignment and due dates require assignment permission. Direct resolution and direct remediation application are rejected. An approved exception pauses work until expiration. The request and decision remain in the exception register.
+- Remediation preview and creation use the same simulated target description. Applying changes only the selected resources. Verification links the scan and preserves previous snapshots.
+- Evidence uses versioned sample files up to 600 KB in the existing evidence collection. The server calculates SHA-256. The library returns metadata only. Approved versions are pinned at sharing time. A legacy package without explicit version references requires a new share before its evidence can be downloaded. The package index remains available to named auditors.
+- Mutations use MongoDB transactions and require a transaction-capable deployment. The isolated test adapter emulates rollback. Notifications are scoped to the active organization and recipient. Overdue reminders are evaluated when the inbox loads.

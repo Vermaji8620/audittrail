@@ -134,7 +134,7 @@ export type FindingStatus = "open" | "in_progress" | "remediation_applied" | "re
 export interface FindingEvent {
   at: string;
   by: string; // user id or "system"
-  type: "opened" | "status" | "assigned" | "comment" | "remediation" | "exception" | "resolved" | "reopened";
+  type: "due_date" | "opened" | "status" | "assigned" | "comment" | "remediation" | "exception" | "resolved" | "reopened";
   text: string;
 }
 export interface Finding {
@@ -148,6 +148,7 @@ export interface Finding {
   firstSeen: string;
   lastSeen: string;
   resolvedAt?: string;
+  resolvedScanId?: string;
   assigneeId?: string;
   dueOverride?: string;
   exceptionId?: string;
@@ -191,7 +192,24 @@ export interface RiskException {
 }
 
 export type EvidenceKind = "config_snapshot" | "scan_export" | "manual";
+export interface EvidenceVersion {
+  version: number;
+  at: string;
+  status: "draft" | "submitted" | "approved" | "rejected";
+  submittedBy?: string;
+  submittedByName?: string;
+  submittedAt?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  decisionNote?: string;
+  fileName?: string;
+  sha256: string;
+  hasFile: boolean;
+}
 export interface EvidenceItem {
+  versions?: EvidenceVersion[];
+  findingId?: string;
+  scanId?: string;
   id: string; // EVD-55120
   tenantId: string;
   controlIds: string[];

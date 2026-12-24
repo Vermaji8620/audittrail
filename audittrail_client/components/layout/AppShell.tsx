@@ -182,7 +182,8 @@ function Header({ onMenu, onSearch, onHelp }: { onMenu: () => void; onSearch: ()
 }
 
 function Notifications() {
-  const { data } = useQuery(["notifications"], () => notificationsApi.list());
+  const { tenant, user, role } = useApp();
+  const { data } = useQuery(["notifications", tenant?.id, user?.id, role], () => notificationsApi.list());
   const items = data?.data ?? [];
   const unread = items.filter((n) => !n.read).length;
   const router = useRouter();
@@ -292,7 +293,7 @@ function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const terms: [string, string][] = [
     ["Finding", "A failing check result for one resource. It resolves automatically when a later scan passes."],
     ["Remediation applied", "An engineer ran the generated fix. The next scan of that account verifies it."],
-    ["Risk accepted", "An approved exception removes the finding from scores until the exception expires."],
+    ["Risk accepted", "An approved exception pauses work on the finding until it expires."],
     ["Framework score", "The average, across assessed controls, of the share of each control's checks that pass."],
     ["Evidence coverage", "Controls with current evidence. Automated evidence goes stale after 30 days; manual after a year."],
   ];
