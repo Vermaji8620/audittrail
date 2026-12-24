@@ -314,7 +314,7 @@ app.post('/v1/accounts/:id/reconnect',async(q,r)=>{
   if(!can(q.ctx.role,'accounts.manage'))return deny(r);
   const account=await findOne('accounts',scoped(q,{id:q.params.id}));if(!account)return err(r,404,'not_found','Account was not found.');
   if(account.status!=='disconnected')return err(r,409,'account_connected','This account is already connected.');
-  await update('accounts',scoped(q,{id:account.id}),{status:'connected',statusNote:undefined,connectedAt:now()});
+  await update('accounts',scoped(q,{id:account.id}),{$set:{status:'connected',connectedAt:now()},$unset:{statusNote:''}});
   await accountAudit(q,account,'account.reconnected',`Reconnected ${account.name}.`);
   r.json(item({ok:true}));
 });
