@@ -15,7 +15,8 @@ import { useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { useDraft, useUnsavedGuard } from "@/hooks/useForms";
 import { can } from "@/lib/permissions";
-import { packagesApi, reportsApi, settingsApi } from "@/services/api";
+import { SampleFile } from "@/features/evidence/Evidence";
+import { packagesApi } from "@/services/api";
 import { EvidenceStateBadge, PackageStatusBadge } from "@/features/shared/status";
 import { buildPdf, savePdf } from "@/lib/pdf";
 import { downloadCsv, fileSafe } from "@/utils/export";
@@ -72,11 +73,10 @@ type V = z.infer<typeof schema>;
 
 export function NewPackagePage() {
   const router = useRouter();
-  const { tenant } = useApp();
-  const settings = useQuery(["settings"], () => settingsApi.get());
-  const fws = settings.data?.data.tenant.frameworks ?? [];
+  const { tenant, user } = useApp();
+  const fws = tenant?.frameworks ?? [];
   const y = new Date().getFullYear();
-  const { draft, save, clear } = useDraft<V>(`package.${tenant?.id}`);
+  const { draft, save, clear } = useDraft<V>(`package.${tenant?.id}.${user?.id}`);
   const { register, handleSubmit, watch, setValue, reset, setError, formState: { errors, isDirty } } = useForm<V>({ resolver: zodResolver(schema), defaultValues: { framework: "SOC2", auditType: "SOC 2 Type II", name: `SOC 2 Type II ${y + 1}`, periodStart: `${y + 1}-01-01`, periodEnd: `${y + 1}-12-31`, auditorFirm: "", auditorContact: "" } });
   const [submitted, setSubmitted] = useState(false);
   const { dialog } = useUnsavedGuard(isDirty && !submitted);
@@ -136,7 +136,7 @@ export function NewPackagePage() {
   );
 }
 
-type PC = { id: string; ref: string; title: string; domain: string; automated: boolean; state: EvidenceState; acknowledged: boolean; note?: string; items: { id: string; title: string; kind: string; collectedAt: string; sha256: string; fileName?: string }[] };
+type PC = { id: string; ref: string; title: string; domain: string; automated: boolean; state: EvidenceState; acknowledged: boolean; note?: string; items: { id: string; title: string; kind: string; collectedAt: string; sha256: string; fileName?: string; version: number; hasFile: boolean }[] };
 const NEXT: Partial<Record<PackageStatus, { to: PackageStatus; label: string }>> = { draft: { to: "in_review", label: "Send for internal review" }, in_review: { to: "ready", label: "Mark ready for auditor" } };
 
 export function PackageDetailPage({ id }: { id: string }) {
@@ -158,12 +158,12 @@ export function PackageDetailPage({ id }: { id: string }) {
     { id: "type", accessorFn: (r) => (r.automated ? "Automated" : "Manual"), header: "Collection" },
     { id: "state", accessorKey: "state", header: "Evidence", cell: ({ row }) => <span className="flex flex-wrap items-center gap-1.5"><EvidenceStateBadge state={row.original.state} />{row.original.acknowledged && row.original.state !== "current" && <Badge tone="info" icon="check-sm">Acknowledged</Badge>}</span> },
     { id: "items", accessorFn: (r) => r.items.length, header: "Items" },
-    { id: "actions", header: "", enableSorting: false, enableHiding: false, cell: ({ row }) => manage ? (
+    { id: "actions", header: "", enableSorting: false, enableHiding: false, cell: ({ row }) => manage && d?.pkg.status !== "shared" ? (
       <span className="flex justify-end gap-1">
-        {row.original.state !== "current" && can(role, "evidence.add") && <ButtonLink size="sm" variant="ghost" icon="upload" href={`/evidence?add=${encodeURIComponent(row.original.id)}`}>Add evidence</ButtonLink>}
+        {row.original.state !== "current" && can(role, "evidence.add") && <ButtonLink size="sm" variant="ghost" icon="upload" href={`/evidence?add=${encodeURIComponent(row.original.id)}&package=${id}`}>Add evidence</ButtonLink>}
         {row.original.state !== "current" && <Button size="sm" variant="ghost" onClick={() => { setAck(row.original); setNote(row.original.note ?? ""); }}>{row.original.acknowledged ? "Edit note" : "Acknowledge gap"}</Button>}
       </span>) : null },
-  ], [manage, role]);
+  ], [manage, role, d?.pkg.status, id]);
   if (loading && !d) return <PageSkeleton />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
@@ -188,7 +188,6 @@ export function PackageDetailPage({ id }: { id: string }) {
       });
       savePdf(doc, `${base}.pdf`);
     }
-    await reportsApi.record({ reportKey: "evidence-index", title: `Evidence package index ${p.id}`, period: `${p.periodStart.slice(0, 10)} to ${p.periodEnd.slice(0, 10)}`, format: kind, final: p.status === "shared" || p.status === "closed", fileName: `${base}.${kind}` }).catch(() => undefined);
   };
 
   return (
@@ -203,7 +202,7 @@ export function PackageDetailPage({ id }: { id: string }) {
           {manage && p.status === "shared" && <Button variant="ghost" icon="lock" onClick={() => setCloseOpen(true)}>Close package</Button>}
         </>} />
       {manage && next?.to === "ready" && outstanding > 0 && <div className="mb-5"><Callout tone="warning" title={`${outstanding} control${outstanding === 1 ? "" : "s"} still need evidence`}>Add evidence, or acknowledge each gap with a note for the auditor, before marking the package ready.</Callout></div>}
-      {role === "auditor" && <div className="mb-5"><Callout tone="info" title="Read-only access">You can review controls and evidence fingerprints and download the index. Ask {p.auditorContact ? "your client contact" : "the client"} for any document you need.</Callout></div>}
+      {role === "auditor" && <div className="mb-5"><Callout tone="info" title="Read-only access">You can review the shared controls and download approved sample files and the index.</Callout></div>}
       <div className="mb-5 grid gap-4 md:grid-cols-4">
         <Card className="p-5 md:col-span-2"><div className="mb-1 flex justify-between text-sm"><span>Readiness</span><b className="tnum text-[20px]">{r.pct}%</b></div><Progress value={r.pct} label="Package readiness" /><p className="mt-2 text-[13px] text-ink-700">{r.covered} of {r.total} controls have current evidence{r.acknowledged ? ` · ${r.acknowledged} gaps acknowledged` : ""}.</p></Card>
         <Card className="p-5"><p className="text-[13px] text-ink-500">Need evidence</p><p className="tnum text-[26px] font-semibold">{outstanding}</p></Card>
@@ -214,6 +213,14 @@ export function PackageDetailPage({ id }: { id: string }) {
           toolbar={<FilterSelect label="Evidence" value={state} onChange={setState} options={[{ value: "gap", label: "Needs evidence" }, { value: "current", label: "Current" }, { value: "stale", label: "Stale" }, { value: "missing", label: "Missing" }]} />}
           totals={{ label: "Controls", cells: { items: (rs) => rs.reduce((a, x) => a + x.items.length, 0) } }} />
       </Card>
+      <Card className="mt-5 space-y-4 p-5">
+        <h2 className="font-semibold">Approved evidence</h2>
+        {Array.from(new Map(d.controls.flatMap(c => c.items).map(e => [e.id, e])).values()).map(e => <div key={e.id}>
+          <p>{e.title} · Version {e.version}</p>
+          {e.hasFile ? <SampleFile id={e.id} version={e.version} /> : <p>Metadata only</p>}
+        </div>)}
+      </Card>
+
       {d.excluded.length > 0 && (
         <Card className="mt-5"><CardHeader title="Excluded from scope" subtitle="Not tested in this audit, for example physical controls covered by a hosting provider's report" />
           <ul className="divide-y divide-line">{d.excluded.map((x) => <li key={x.id} className="flex items-center gap-3 px-5 py-2.5 text-sm"><Mono>{x.ref}</Mono><span className="flex-1">{x.title}</span>{manage && <Button size="sm" variant="ghost" onClick={() => run(() => packagesApi.update(p.id, { exclude: { controlId: x.id, excluded: false } }), { success: `${x.ref} back in scope` })}>Include</Button>}</li>)}</ul>
@@ -229,7 +236,7 @@ export function PackageDetailPage({ id }: { id: string }) {
         <Field label="Note for the auditor" htmlFor="acknote" hint="At least 10 characters. Explain when or how the evidence will be supplied."><Textarea id="acknote" value={note} onChange={(e) => setNote(e.target.value)} data-autofocus /></Field>
       </Modal>
       <Modal open={share} onClose={() => setShare(false)} title="Share with auditor" description="Auditors get read-only access to this package and its evidence index."
-        footer={<><Button onClick={() => setShare(false)}>Cancel</Button><Button variant="primary" icon="users" loading={pending} disabled={!chosen.length} onClick={async () => { const ok = await run(() => packagesApi.share(p.id, chosen), { success: "Auditor access updated", successBody: "They'll see the package in their auditor workspace." }); if (ok) setShare(false); }}>Give access</Button></>}>
+        footer={<><Button onClick={() => setShare(false)}>Cancel</Button><Button variant="primary" icon="users" loading={pending} disabled={!chosen.length && p.status !== "shared"} onClick={async () => { const ok = await run(() => packagesApi.share(p.id, chosen), { success: "Auditor access updated", successBody: "They'll see the package in their auditor workspace." }); if (ok) setShare(false); }}>{chosen.length ? "Give access" : "Withdraw access"}</Button></>}>
         {d.auditors.length === 0 ? <p className="text-sm text-ink-700">No auditors are members of this organization yet. An owner can invite one from Users with the Auditor role.</p> : (
           <fieldset className="flex flex-col gap-2"><legend className="sr-only">Auditors</legend>
             {d.auditors.map((a) => <Checkbox key={a.id} label={<span>{a.name} <span className="text-ink-500">· {a.firm ?? a.email}</span></span>} checked={chosen.includes(a.id)} onChange={(v) => setChosen((c) => v ? [...c, a.id] : c.filter((x) => x !== a.id))} />)}

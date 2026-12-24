@@ -34,7 +34,7 @@ export function ExceptionsPage() {
   ], []);
   return (
     <PageTransition>
-      <PageHeader title="Risk exceptions" description="Accepted risks with a justification, a compensating control and an end date. Approved exceptions remove findings from scores until they expire." crop="exceptions" />
+      <PageHeader title="Risk exceptions" description="Accepted risks with a justification, a compensating control and an end date. Approved exceptions pause work on affected findings until they expire." crop="exceptions" />
       {soon.length > 0 && (
         <Card className="mb-5"><CardHeader title="Expiring within 30 days" icon="calendar" />
           <ul className="divide-y divide-line">{soon.map((e) => <li key={e.id}><Link href={`/exceptions/${e.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm text-ink-900 no-underline hover:bg-canvas"><Mono>{e.id}</Mono>{e.checkTitle}<span className="ml-auto text-warning-700">Expires {fmtDate(e.expiresAt)}</span></Link></li>)}</ul>
@@ -72,7 +72,7 @@ export function ExceptionDetailPage({ id }: { id: string }) {
         <Card className="p-5">
           <DefList items={[
             ["Justification", e.justification], ["Compensating control", e.compensatingControl],
-            ["Requested by", `${e.requesterName} · ${fmtDateTime(e.requestedAt)}`], ["Decision", e.approverName ? `${e.approverName} · ${fmtDateTime(e.decidedAt)}` : "Awaiting decision"],
+            ["Requested by", `${e.requesterName} · ${fmtDateTime(e.requestedAt)}`], ["Decision", e.approverName ? `${e.approverName} · ${fmtDateTime(e.decidedAt)}` : e.status === "expired" ? "Expired" : "Awaiting decision"],
             ["Decision note", e.decisionNote ?? "—"], ["Check", <Link key="c" href={`/checks/${d.check.id}`}><Mono>{d.check.id}</Mono></Link>],
           ]} />
         </Card>
@@ -86,7 +86,7 @@ export function ExceptionDetailPage({ id }: { id: string }) {
       <ConfirmDialog open={decision !== null} onClose={() => setDecision(null)} loading={pending} tone={decision === "rejected" ? "danger" : "primary"}
         title={decision === "approved" ? `Approve ${e.id}?` : `Reject ${e.id}?`} confirmLabel={decision === "approved" ? "Approve exception" : "Reject exception"}
         withNote={decision === "rejected" ? "required" : true} notePlaceholder={decision === "approved" ? "Conditions or review notes" : "Why the risk can't be accepted"}
-        body={decision === "approved" ? <>The {d.findings.length} finding{d.findings.length === 1 ? "" : "s"} will be marked Risk accepted and excluded from scores until {fmtDate(e.expiresAt)}.</> : <>The findings stay open and count toward scores and SLAs.</>}
+        body={decision === "approved" ? <>The {d.findings.length} finding{d.findings.length === 1 ? "" : "s"} will be marked Risk accepted until {fmtDate(e.expiresAt)}.</> : <>The findings stay open and count toward scores and SLAs.</>}
         onConfirm={async (note) => { await run(() => exceptionsApi.decide(e.id, decision!, note), { success: decision === "approved" ? "Exception approved" : "Exception rejected" }); setDecision(null); }} />
     </PageTransition>
   );

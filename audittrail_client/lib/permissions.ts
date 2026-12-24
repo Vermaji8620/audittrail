@@ -6,17 +6,17 @@ export type Action =
   | "findings.assign" | "findings.status" | "findings.status_own"
   | "remediation.generate" | "remediation.generate_own" | "remediation.apply" | "remediation.apply_own"
   | "exceptions.request" | "exceptions.request_own" | "exceptions.decide"
-  | "evidence.read" | "evidence.read_own" | "evidence.read_shared" | "evidence.add" | "evidence.remove" | "packages.manage" | "packages.share" | "packages.view" | "packages.view_shared"
+  | "evidence.read" | "evidence.read_own" | "evidence.read_shared" | "evidence.review" | "evidence.add" | "evidence.remove" | "packages.manage" | "packages.share" | "packages.view" | "packages.view_shared"
   | "reports.export" | "reports.export_shared" | "reports.finalize"
   | "users.manage" | "settings.manage" | "activity.view" | "view_as";
 
 const M: Record<Role, Action[]> = {
-  owner: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "accounts.manage", "scans.run", "checks.configure", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.add", "evidence.remove", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "users.manage", "settings.manage", "activity.view", "view_as"],
-  compliance_manager: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.add", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "activity.view"],
+  owner: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "accounts.manage", "scans.run", "checks.configure", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.review", "evidence.add", "evidence.remove", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "users.manage", "settings.manage", "activity.view", "view_as"],
+  compliance_manager: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "checks.configure", "exceptions.request", "exceptions.decide", "evidence.read", "evidence.review", "evidence.add", "packages.manage", "packages.share", "packages.view", "reports.export", "reports.finalize", "activity.view"],
   security_engineer: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "scans.run", "findings.assign", "findings.status", "remediation.generate", "remediation.apply", "exceptions.request", "evidence.read", "evidence.add", "packages.view", "reports.export", "activity.view"],
   cloud_engineer: ["accounts.read_own", "scans.read_own", "findings.view_own", "frameworks.view", "checks.view", "scans.run_own", "findings.status_own", "remediation.generate_own", "remediation.apply_own", "exceptions.request_own", "evidence.read_own", "evidence.add"],
   auditor: ["evidence.read_shared", "packages.view_shared", "reports.export_shared"],
-  viewer: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "evidence.read", "evidence.add", "packages.view", "reports.export", "activity.view"],
+  viewer: ["dashboard.view", "accounts.read", "scans.read", "findings.view", "frameworks.view", "checks.view", "evidence.read", "evidence.add", "packages.view", "activity.view"],
 };
 
 export function can(role: Role | undefined, action: Action): boolean {
@@ -43,7 +43,7 @@ export const ROLE_DESC: Record<Role, string> = {
   security_engineer: "Runs scans, investigates findings and verifies simulated fixes.",
   cloud_engineer: "Updates assigned findings, scans owned or assigned accounts and submits sample evidence.",
   auditor: "Read-only access to evidence packages shared with them.",
-  viewer: "Views posture, findings and reports, and can submit sample evidence.",
+  viewer: "Views posture and findings, and can submit sample evidence.",
 };
 export const ROLES: Role[] = ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "auditor", "viewer"];
 
@@ -58,8 +58,8 @@ export const ROUTE_ACCESS: Record<string, Role[]> = {
   "/frameworks": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/exceptions": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "viewer"],
   "/evidence": ["owner", "compliance_manager", "security_engineer", "cloud_engineer", "auditor", "viewer"],
-  "/audits": ["owner", "compliance_manager", "security_engineer", "auditor", "viewer"],
-  "/reports": ["owner", "compliance_manager", "security_engineer", "auditor", "viewer"],
+  "/audits": ["owner", "compliance_manager", "security_engineer", "auditor"],
+  "/reports": ["owner", "compliance_manager", "security_engineer", "auditor"],
   "/activity": ["owner", "compliance_manager", "security_engineer", "viewer"],
   "/users": ["owner"],
   "/settings": ["owner"],

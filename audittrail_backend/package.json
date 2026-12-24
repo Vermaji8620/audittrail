@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --env-file=.env --watch src/server.js",
     "start": "node --env-file=.env src/server.js",
-    "build": "node --check src/server.js && node --check src/permissions.js && node --check src/store.js && node --check src/schema.js && node --check src/repositories.js && node --check src/catalog.js && node --check src/demo-rules.js && node --check scripts/setup-schema.js && node --check scripts/seed-demo.js",
+    "build": "node --check src/server.js && node --check src/workflows.js && node --check src/evidence.js && node --check src/permissions.js && node --check src/store.js && node --check src/schema.js && node --check src/repositories.js && node --check src/catalog.js && node --check src/demo-rules.js && node --check scripts/setup-schema.js && node --check scripts/seed-demo.js",
     "test": "node --test src/*.test.js",
     "check": "npm run build",
     "db:schema": "node --env-file=.env scripts/setup-schema.js",

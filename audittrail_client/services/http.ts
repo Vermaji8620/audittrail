@@ -71,6 +71,6 @@ export async function httpRequest<T>(method: "GET" | "POST" | "PATCH" | "PUT" | 
   if (!response.ok) throw payload && typeof payload === "object" && "message" in payload
     ? payload
     : { status: response.status, code: "request_failed", message: "The API request failed." } satisfies ApiError;
-  if (method !== "GET" && typeof window !== "undefined") window.dispatchEvent(new Event(API_DATA_CHANGED_EVENT));
+  if (method !== "GET" && !path.endsWith("/preview") && typeof window !== "undefined") window.dispatchEvent(new Event(API_DATA_CHANGED_EVENT));
   return payload as T;
 }

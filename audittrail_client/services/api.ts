@@ -1,7 +1,7 @@
 // REST-shaped service layer. Each function documents the endpoint it stands in for.
 // To connect the real backend, replace the body of each function with a fetch to the same method and path.
 import type {
-  ApiItem, ApiList, Check, CloudAccount, Control, Database, EvidenceItem, EvidencePackage, Finding, FindingStatus, FrameworkKey, GeneratedReport, Provider,
+  ApiItem, ApiList, AuditLogEntry, Notification, EvidenceVersion, Check, CloudAccount, Control, Database, EvidenceItem, EvidencePackage, Finding, FindingStatus, FrameworkKey, GeneratedReport, Provider,
   Remediation, RemediationFormat, Resource, RiskException, Role, ScanRun, Session, Tenant, TenantSettings, ThemePref, User,
 } from "@/types";
 import { commit, getDb, nextId, resetWorkspace, restoreDefaultRecords } from "./db";
@@ -9,7 +9,7 @@ import { HttpError, httpRequest, item, list, request, setCsrfToken } from "./htt
 import { isExpired, readSession, sessionRole, writeSession } from "./session";
 import { can, canOn, ROLE_LABEL, type Action } from "@/lib/permissions";
 import * as E from "@/lib/engine";
-import { buildScript } from "@/lib/remediation";
+
 import { DEFAULT_PASSWORD, DEFAULT_SETTINGS, RES, SEV_FAIL, hex, resourceFor, rng } from "@/data/seed";
 
 // ---------------------------------------------------------------- helpers
@@ -309,65 +309,19 @@ function assignable(c: Ctx) {
 }
 
 // ---------------------------------------------------------------- remediation
+type RemediationQueue = {
+  groups: { key: string; check: Check; findings: FindingRow[] }[];
+  history: (Remediation & { generatedByName: string; appliedByName?: string })[];
+};
 export const remediationApi = {
-  /** GET /v1/remediation/queue */
-  queue: () => request("GET", "/v1/remediation/queue", () => {
-    const c = ctx();
-    if (!can(c.role, "remediation.generate") && !can(c.role, "remediation.generate_own")) throw new HttpError(403, "forbidden", "Your role can't generate remediations.");
-    const sla = E.settingsFor(c.db, c.tenantId).sla;
-    const ex = E.exceptionIndex(c.db);
-    const open = E.openFindingsAt(c.db, c.tenantId, Date.now()).filter((f) => (f.status === "open" || f.status === "in_progress") && (can(c.role, "remediation.generate") || ownsFinding(c, f)));
-    const by = new Map<string, Finding[]>();
-    for (const f of open) { const a = by.get(f.checkId) ?? []; a.push(f); by.set(f.checkId, a); }
-    const rank = { critical: 0, high: 1, medium: 2, low: 3 };
-    const groups = [...by.entries()].map(([checkId, fs]) => ({ check: c.db.checks.find((x) => x.id === checkId)!, findings: fs.map((f) => findingRow(c.db, f, sla, ex)) }))
-      .filter((g) => g.check.remediation).sort((a, b) => rank[a.check.severity] - rank[b.check.severity] || b.findings.length - a.findings.length);
-    return item({ groups, history: c.db.remediations.filter((r) => r.tenantId === c.tenantId).slice(-30).reverse().map((r) => ({ ...r, generatedByName: userName(c.db, r.generatedBy), appliedByName: r.appliedBy ? userName(c.db, r.appliedBy) : undefined })) });
-  }),
-  /** POST /v1/remediations/preview (no side effects) */
-  preview: (checkId: string, findingIds: string[], format: RemediationFormat) => request("POST", "/v1/remediations/preview", () => {
-    const c = ctx();
-    const check = c.db.checks.find((x) => x.id === checkId);
-    if (!check) notFound("Check");
-    const items = findingIds.map((id) => { const f = assertTenant(c, c.db.findings.find((x) => x.id === id), "Finding"); return { resource: c.db.resources.find((r) => r.id === f.resourceId)!, account: c.db.accounts.find((a) => a.id === f.accountId)! }; });
-    return item({ script: buildScript(check, items, format) });
-  }),
-  /** POST /v1/remediations */
-  create: (checkId: string, findingIds: string[], format: RemediationFormat) => request("POST", "/v1/remediations", () => {
-    const c = ctx();
-    const check = c.db.checks.find((x) => x.id === checkId);
-    if (!check) notFound("Check");
-    const fs = findingIds.map((id) => assertTenant(c, c.db.findings.find((x) => x.id === id), "Finding"));
-    for (const f of fs) needOn(c, "remediation.generate", ownsFinding(c, f));
-    const items = fs.map((f) => ({ resource: c.db.resources.find((r) => r.id === f.resourceId)!, account: c.db.accounts.find((a) => a.id === f.accountId)! }));
-    const script = buildScript(check, items, format);
-    const remId = nextId("REM");
-    const rem = commit((d) => {
-      const r = { id: remId, tenantId: c.tenantId, checkId, findingIds, format, script, status: "generated" as const, generatedBy: c.user.id, generatedAt: now() };
-      d.remediations.push(r);
-      for (const f of d.findings.filter((x) => findingIds.includes(x.id))) { f.remediationId = r.id; f.history.push({ at: r.generatedAt, by: c.user.id, type: "remediation", text: `Remediation ${r.id} generated (${format}).` }); }
-      return r;
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "remediation.generated", entity: remId, summary: `Generated a ${format} remediation for ${findingIds.length} finding${findingIds.length > 1 ? "s" : ""} of ${checkId}.` });
-    return item(rem);
-  }),
-  /** POST /v1/remediations/:id/applied */
-  markApplied: (id: string) => request("POST", `/v1/remediations/${id}/applied`, () => {
-    const c = ctx();
-    const rem = assertTenant(c, c.db.remediations.find((x) => x.id === id), "Remediation");
-    const fs = c.db.findings.filter((f) => rem.findingIds.includes(f.id));
-    for (const f of fs) needOn(c, "remediation.apply", ownsFinding(c, f));
-    commit((d) => {
-      const r = d.remediations.find((x) => x.id === id)!; r.status = "applied"; r.appliedBy = c.user.id; r.appliedAt = now();
-      for (const f of d.findings.filter((x) => rem.findingIds.includes(x.id) && x.status !== "resolved" && x.status !== "risk_accepted")) {
-        f.status = "remediation_applied"; f.remediationId = id;
-        f.history.push({ at: now(), by: c.user.id, type: "remediation", text: `Remediation ${id} marked as applied. The next scan will verify it.` });
-      }
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "remediation.applied", entity: id, summary: `Marked ${id} as applied for ${rem.findingIds.length} finding${rem.findingIds.length > 1 ? "s" : ""}.` });
-    return item({ accounts: [...new Set(fs.map((f) => f.accountId))] });
-  }),
+  queue: () => httpRequest<ApiItem<RemediationQueue>>("GET", "/v1/remediation/queue"),
+  preview: (checkId: string, findingIds: string[], format: RemediationFormat) =>
+    httpRequest<ApiItem<{ script: string; previewHash: string }>>("POST", "/v1/remediations/preview", { checkId, findingIds, format }),
+  create: (checkId: string, findingIds: string[], format: RemediationFormat, previewHash: string) =>
+    httpRequest<ApiItem<Remediation>>("POST", "/v1/remediations", { checkId, findingIds, format, previewHash }),
+  markApplied: (id: string) => httpRequest<ApiItem<{ ok: true; accounts: string[] }>>("POST", `/v1/remediations/${encodeURIComponent(id)}/applied`),
 };
 
-// ---------------------------------------------------------------- checks & frameworks
 export const checksApi = {
   /** GET /v1/checks */
   list: () => request("GET", "/v1/checks", () => {
@@ -458,188 +412,64 @@ export const frameworksApi = {
 };
 
 // ---------------------------------------------------------------- exceptions
+type ExceptionRow = RiskException & { checkTitle: string; requesterName: string; approverName?: string; accountName?: string };
 export const exceptionsApi = {
-  /** GET /v1/exceptions */
-  list: () => request("GET", "/v1/exceptions", () => {
-    const c = ctx(); need(c, "findings.view");
-    return list(c.db.exceptions.filter((e) => e.tenantId === c.tenantId).slice().reverse().map((e) => ({ ...e, checkTitle: c.db.checks.find((x) => x.id === e.checkId)?.title ?? e.checkId, requesterName: userName(c.db, e.requesterId), approverName: e.approverId ? userName(c.db, e.approverId) : undefined, accountName: c.db.accounts.find((a) => a.id === e.accountId)?.name })));
-  }),
-  /** GET /v1/exceptions/:id */
-  get: (id: string) => request("GET", `/v1/exceptions/${id}`, () => {
-    const c = ctx(); need(c, "findings.view");
-    const e = assertTenant(c, c.db.exceptions.find((x) => x.id === id), "Exception");
-    const sla = E.settingsFor(c.db, c.tenantId).sla;
-    const ex = E.exceptionIndex(c.db);
-    return item({ exception: { ...e, requesterName: userName(c.db, e.requesterId), approverName: e.approverId ? userName(c.db, e.approverId) : undefined }, check: c.db.checks.find((x) => x.id === e.checkId)!, findings: c.db.findings.filter((f) => e.findingIds.includes(f.id)).map((f) => findingRow(c.db, f, sla, ex)) });
-  }),
-  /** POST /v1/exceptions */
-  request: (input: { findingIds: string[]; justification: string; compensatingControl: string; expiresAt: string }) => request("POST", "/v1/exceptions", () => {
-    const c = ctx();
-    const fs = input.findingIds.map((id) => assertTenant(c, c.db.findings.find((x) => x.id === id), "Finding"));
-    for (const f of fs) needOn(c, "exceptions.request", ownsFinding(c, f));
-    if (new Set(fs.map((f) => f.checkId)).size !== 1) throw new HttpError(422, "validation_failed", "Choose findings for a single check.");
-    const fields: Record<string, string> = {};
-    if (input.justification.trim().length < 30) fields.justification = "Explain the business reason in at least 30 characters.";
-    if (input.compensatingControl.trim().length < 15) fields.compensatingControl = "Describe the compensating control.";
-    const exp = Date.parse(input.expiresAt);
-    if (!exp || exp <= Date.now() + DAY) fields.expiresAt = "Choose a date after tomorrow.";
-    if (exp > Date.now() + 366 * DAY) fields.expiresAt = "Exceptions can last up to one year.";
-    if (fs.some((f) => f.status === "resolved" || f.status === "risk_accepted")) fields.findingIds = "Some findings are already closed.";
-    if (fs.some((f) => f.exceptionId && c.db.exceptions.find((e) => e.id === f.exceptionId)?.status === "requested")) fields.findingIds = "A request is already pending for one of these findings.";
-    if (Object.keys(fields).length) throw new HttpError(422, "validation_failed", "Check the highlighted fields.", fields);
-    const exId = nextId("EXC");
-    const ex = commit((d) => {
-      const e: RiskException = { id: exId, tenantId: c.tenantId, checkId: fs[0].checkId, findingIds: fs.map((f) => f.id), scope: "resources", accountId: fs[0].accountId, justification: input.justification.trim(), compensatingControl: input.compensatingControl.trim(), requesterId: c.user.id, status: "requested", requestedAt: now(), expiresAt: new Date(exp).toISOString() };
-      d.exceptions.push(e);
-      for (const f of d.findings.filter((x) => e.findingIds.includes(x.id))) { f.exceptionId = e.id; f.history.push({ at: e.requestedAt, by: c.user.id, type: "exception", text: `Risk exception ${e.id} requested.` }); }
-      return e;
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "exception.requested", entity: exId, summary: `Requested a risk exception for ${fs[0].checkId}.` },
-    { tenantId: c.tenantId, title: "Risk exception awaiting approval", body: `${c.user.name} requested ${exId} for ${fs[0].checkId}.`, href: `/exceptions/${exId}`, kind: "exception", roles: ["owner", "compliance_manager"], excludeUserId: c.user.id });
-    return item(ex);
-  }),
-  /** POST /v1/exceptions/:id/decision */
-  decide: (id: string, decision: "approved" | "rejected", note: string) => request("POST", `/v1/exceptions/${id}/decision`, () => {
-    const c = ctx(); need(c, "exceptions.decide");
-    const e = assertTenant(c, c.db.exceptions.find((x) => x.id === id), "Exception");
-    if (e.status !== "requested") throw new HttpError(409, "already_decided", "This request has already been decided.");
-    if (e.requesterId === c.user.id) throw new HttpError(403, "self_approval", "Someone other than the requester must decide this exception.");
-    if (decision === "rejected" && note.trim().length < 5) throw new HttpError(422, "validation_failed", "Give a reason for rejecting.", { note: "Give a reason for rejecting." });
-    commit((d) => {
-      const x = d.exceptions.find((y) => y.id === id)!;
-      x.status = decision; x.approverId = c.user.id; x.decidedAt = now(); x.decisionNote = note.trim() || undefined;
-      for (const f of d.findings.filter((y) => x.findingIds.includes(y.id))) {
-        if (decision === "approved" && f.status !== "resolved") f.status = "risk_accepted";
-        f.history.push({ at: x.decidedAt, by: c.user.id, type: "exception", text: `Risk exception ${id} ${decision}${decision === "approved" ? ` until ${x.expiresAt.slice(0, 10)}` : ""}.` });
-      }
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: `exception.${decision}`, entity: id, summary: `${decision === "approved" ? "Approved" : "Rejected"} risk exception ${id}.` },
-    { tenantId: c.tenantId, title: `Risk exception ${decision}`, body: `${c.user.name} ${decision} ${id}.`, href: `/exceptions/${id}`, kind: "exception", userIds: [e.requesterId] });
-    return item({ ok: true });
-  }),
+  list: () => httpRequest<ApiList<ExceptionRow>>("GET", "/v1/exceptions"),
+  get: (id: string) => httpRequest<ApiItem<{ exception: ExceptionRow; check: Check; findings: FindingRow[] }>>("GET", `/v1/exceptions/${encodeURIComponent(id)}`),
+  request: (input: { findingIds: string[]; justification: string; compensatingControl: string; expiresAt: string }) =>
+    httpRequest<ApiItem<RiskException>>("POST", "/v1/exceptions", input),
+  decide: (id: string, decision: "approved" | "rejected", note: string) =>
+    httpRequest<ApiItem<{ ok: true }>>("POST", `/v1/exceptions/${encodeURIComponent(id)}/decision`, { decision, note }),
 };
 
-// ---------------------------------------------------------------- evidence & packages
+type EvidenceRow = EvidenceItem & { versions: EvidenceVersion[]; state: "current" | "stale"; collectorName: string; controlRefs: string[] };
+type EvidenceLibrary = {
+  items: EvidenceRow[];
+  coverage: ReturnType<typeof E.evidenceCoverage>;
+  controls: { id: string; ref: string; title: string; framework: FrameworkKey; state: E.EvidenceState }[];
+  frameworks: FrameworkKey[];
+};
+const evidencePath = (id: string) => `/v1/evidence/${encodeURIComponent(id)}`;
 export const evidenceApi = {
-  /** GET /v1/evidence?period= */
-  list: (periodKey: string) => request("GET", "/v1/evidence", () => {
-    const c = ctx();
-    if (!can(c.role, "packages.view") && !can(c.role, "evidence.add")) throw new HttpError(403, "forbidden", "Your role can't open the evidence library.");
-    const p = E.monthPeriod(periodKey);
-    const t = c.db.tenants.find((x) => x.id === c.tenantId)!;
-    return item({
-      items: c.db.evidence.filter((e) => e.tenantId === c.tenantId && Date.parse(e.collectedAt) <= p.end).slice().reverse().map((e) => ({ ...e, state: E.evidenceItemState(c.db, e, p.end), collectorName: userName(c.db, e.collectorId), controlRefs: e.controlIds.map((id) => c.db.controls.find((x) => x.id === id)?.ref ?? id) })),
-      coverage: E.evidenceCoverage(c.db, c.tenantId, p.end),
-      controls: E.tenantControls(c.db, c.tenantId).map((ctl) => ({ id: ctl.id, ref: ctl.ref, title: ctl.title, framework: ctl.framework, state: E.controlEvidenceState(c.db, c.tenantId, ctl.id, p.end).state })),
-      frameworks: t.frameworks,
-    });
-  }),
-  /** POST /v1/evidence */
-  create: (input: { controlIds: string[]; title: string; description: string; periodStart: string; periodEnd: string; fileName?: string; fileSize?: number; sha256: string }) => request("POST", "/v1/evidence", () => {
-    const c = ctx(); need(c, "evidence.add");
-    const fields: Record<string, string> = {};
-    if (!input.controlIds.length) fields.controlIds = "Choose at least one control.";
-    if (input.title.trim().length < 4) fields.title = "Enter a title.";
-    if (Date.parse(input.periodEnd) < Date.parse(input.periodStart)) fields.periodEnd = "End date must be after the start date.";
-    if (Object.keys(fields).length) throw new HttpError(422, "validation_failed", "Check the highlighted fields.", fields);
-    const evId = nextId("EVD", 5);
-    const e = commit((d) => {
-      const x: EvidenceItem = { id: evId, tenantId: c.tenantId, controlIds: input.controlIds, title: input.title.trim(), kind: "manual", description: input.description.trim(), collectedAt: now(), periodStart: input.periodStart, periodEnd: input.periodEnd, sha256: input.sha256, collectorId: c.user.id, fileName: input.fileName, fileSize: input.fileSize };
-      d.evidence.push(x);
-      return x;
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "evidence.added", entity: evId, summary: `Added evidence "${input.title.trim()}" for ${input.controlIds.length} control${input.controlIds.length > 1 ? "s" : ""}.` });
-    return item(e);
-  }),
-  /** DELETE /v1/evidence/:id */
-  remove: (id: string) => request("DELETE", `/v1/evidence/${id}`, () => {
-    const c = ctx(); need(c, "evidence.add");
-    const e = assertTenant(c, c.db.evidence.find((x) => x.id === id), "Evidence");
-    if (e.kind !== "manual") throw new HttpError(409, "automated", "Automated evidence can't be removed.");
-    commit((d) => { d.evidence = d.evidence.filter((x) => x.id !== id); }, { tenantId: c.tenantId, actorId: c.user.id, action: "evidence.removed", entity: id, summary: `Removed evidence ${id}.` });
-    return item({ ok: true });
-  }),
+  list: (period: string) => httpRequest<ApiItem<EvidenceLibrary>>("GET", `/v1/evidence?period=${encodeURIComponent(period)}`),
+  create: (input: { controlIds: string[]; title: string; description: string; periodStart: string; periodEnd: string; fileName?: string; content?: string; findingId?: string; scanId?: string; packageId?: string; draft?: boolean }) =>
+    httpRequest<ApiItem<EvidenceItem>>("POST", "/v1/evidence", input),
+  get: (id: string) => httpRequest<ApiItem<EvidenceRow>>("GET", evidencePath(id)),
+  version: (id: string, previousVersion: number, fileName: string, content: string) =>
+    httpRequest<ApiItem<EvidenceVersion>>("POST", `${evidencePath(id)}/versions`, { previousVersion, fileName, content }),
+  submit: (id: string, version: number) =>
+    httpRequest<ApiItem<EvidenceVersion>>("POST", `${evidencePath(id)}/versions/${version}/submit`, {}),
+  decide: (id: string, version: number, decision: "approved" | "rejected", note: string) =>
+    httpRequest<ApiItem<EvidenceVersion>>("POST", `${evidencePath(id)}/versions/${version}/decision`, { decision, note }),
+  file: (id: string, version: number) =>
+    httpRequest<ApiItem<{ fileName: string; content: string; sha256: string }>>("GET", `${evidencePath(id)}/versions/${version}/file`),
 };
 
 function canSeePackage(c: Ctx, p: EvidencePackage) {
   if (can(c.role, "packages.view")) return true;
   return can(c.role, "packages.view_shared") && p.auditorUserIds.includes(c.user.id) && (p.status === "shared" || p.status === "closed");
 }
+type Readiness = ReturnType<typeof E.packageReadiness>;
+type PackageSummary = EvidencePackage & { createdByName: string; readiness: Readiness };
+type PackageDetail = {
+  pkg: EvidencePackage & { createdByName: string };
+  framework: Database["frameworks"][number];
+  readiness: Readiness;
+  controls: { id: string; ref: string; title: string; domain: string; automated: boolean; state: E.EvidenceState; acknowledged: boolean; note?: string; items: (Pick<EvidenceItem, "id" | "title" | "kind" | "collectedAt" | "sha256" | "fileName"> & { version: number; hasFile: boolean })[] }[];
+  excluded: { id: string; ref: string; title: string }[];
+  auditors: { id: string; name: string; email: string; firm?: string }[];
+};
+type PackagePeriod = { framework: FrameworkKey; periodStart: string; periodEnd: string };
 export const packagesApi = {
-  /** GET /v1/packages */
-  list: () => request("GET", "/v1/packages", () => {
-    const c = ctx();
-    if (!can(c.role, "packages.view") && !can(c.role, "packages.view_shared")) throw new HttpError(403, "forbidden", "Your role can't open evidence packages.");
-    return list(c.db.packages.filter((p) => p.tenantId === c.tenantId && canSeePackage(c, p)).slice().reverse().map((p) => ({ ...p, readiness: E.packageReadiness(c.db, p), createdByName: userName(c.db, p.createdBy) })));
-  }),
-  /** GET /v1/packages/:id */
-  get: (id: string) => request("GET", `/v1/packages/${id}`, () => {
-    const c = ctx();
-    const p = assertTenant(c, c.db.packages.find((x) => x.id === id), "Package");
-    if (!canSeePackage(c, p)) notFound("Package");
-    return item({
-      pkg: { ...p, createdByName: userName(c.db, p.createdBy) },
-      framework: c.db.frameworks.find((f) => f.key === p.framework)!,
-      readiness: E.packageReadiness(c.db, p),
-      controls: E.packageControls(c.db, p).map((pc) => ({ id: pc.control.id, ref: pc.control.ref, title: pc.control.title, domain: pc.control.domain, automated: pc.control.automated, state: pc.state, acknowledged: pc.acknowledged, note: p.gapNotes[pc.control.id], items: pc.items.map((e) => ({ id: e.id, title: e.title, kind: e.kind, collectedAt: e.collectedAt, sha256: e.sha256, fileName: e.fileName })) })),
-      excluded: p.excludedControlIds.map((id) => c.db.controls.find((x) => x.id === id)!).filter(Boolean).map((x) => ({ id: x.id, ref: x.ref, title: x.title })),
-      auditors: c.db.users.filter((u) => u.status === "active" && u.memberships.some((m) => m.tenantId === c.tenantId && m.role === "auditor")).map((u) => ({ id: u.id, name: u.name, email: u.email, firm: u.auditorFirm })),
-    });
-  }),
-  /** POST /v1/packages/preview (no side effects): readiness for a package before it's created */
-  preview: (input: { framework: FrameworkKey; periodStart: string; periodEnd: string }) => request("POST", "/v1/packages/preview", () => {
-    const c = ctx(); need(c, "packages.manage");
-    if (!input.periodStart || !input.periodEnd || !(Date.parse(input.periodEnd) > Date.parse(input.periodStart))) return item(null);
-    const p: EvidencePackage = { id: "preview", tenantId: c.tenantId, framework: input.framework, auditType: "", name: "", periodStart: input.periodStart, periodEnd: input.periodEnd, auditorFirm: "", auditorContact: "", auditorUserIds: [], status: "draft", createdBy: c.user.id, createdAt: now(), updatedAt: now(), gapNotes: {}, excludedControlIds: [] };
-    const r = E.packageReadiness(c.db, p);
-    const pcs = E.packageControls(c.db, p);
-    return item({ ...r, automated: pcs.filter((x) => x.control.automated).length, manual: pcs.filter((x) => !x.control.automated).length });
-  }),
-  /** POST /v1/packages */
-  create: (input: { framework: FrameworkKey; auditType: string; name: string; periodStart: string; periodEnd: string; auditorFirm: string; auditorContact: string }) => request("POST", "/v1/packages", () => {
-    const c = ctx(); need(c, "packages.manage");
-    const fields: Record<string, string> = {};
-    if (input.name.trim().length < 3) fields.name = "Enter a package name.";
-    if (!(Date.parse(input.periodEnd) > Date.parse(input.periodStart))) fields.periodEnd = "End date must be after the start date.";
-    if (input.auditorContact && !validEmail(input.auditorContact)) fields.auditorContact = "Enter a valid email.";
-    if (!c.db.tenants.find((t) => t.id === c.tenantId)!.frameworks.includes(input.framework)) fields.framework = "This framework isn't in scope for the organization.";
-    if (Object.keys(fields).length) throw new HttpError(422, "validation_failed", "Check the highlighted fields.", fields);
-    const pkgId = nextId("AUD");
-    const p = commit((d) => {
-      const x: EvidencePackage = { id: pkgId, tenantId: c.tenantId, framework: input.framework, auditType: input.auditType, name: input.name.trim(), periodStart: input.periodStart, periodEnd: input.periodEnd, auditorFirm: input.auditorFirm.trim(), auditorContact: input.auditorContact.trim(), auditorUserIds: [], status: "draft", createdBy: c.user.id, createdAt: now(), updatedAt: now(), gapNotes: {}, excludedControlIds: [] };
-      d.packages.push(x);
-      return x;
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: "package.created", entity: pkgId, summary: `Created evidence package ${input.name.trim()}.` });
-    return item(p);
-  }),
-  /** PATCH /v1/packages/:id */
-  update: (id: string, patch: { status?: EvidencePackage["status"]; gapNote?: { controlId: string; note: string | null }; exclude?: { controlId: string; excluded: boolean } }) => request("PATCH", `/v1/packages/${id}`, () => {
-    const c = ctx(); need(c, "packages.manage");
-    const p = assertTenant(c, c.db.packages.find((x) => x.id === id), "Package");
-    if (p.status === "closed") throw new HttpError(409, "closed", "Closed packages can't be changed.");
-    if (patch.status === "ready" || patch.status === "shared") {
-      const r = E.packageReadiness(c.db, p);
-      if (!r.canMarkReady) throw new HttpError(409, "gaps_open", `${r.gaps - r.acknowledged} control${r.gaps - r.acknowledged === 1 ? "" : "s"} still need evidence or an acknowledgement note.`);
-    }
-    const labels: Record<EvidencePackage["status"], string> = { draft: "Draft", in_review: "In review", ready: "Ready for auditor", shared: "Shared with auditor", closed: "Closed" };
-    commit((d) => {
-      const x = d.packages.find((y) => y.id === id)!;
-      if (patch.status) x.status = patch.status;
-      if (patch.gapNote) { if (patch.gapNote.note) x.gapNotes[patch.gapNote.controlId] = patch.gapNote.note; else delete x.gapNotes[patch.gapNote.controlId]; }
-      if (patch.exclude) { x.excludedControlIds = patch.exclude.excluded ? [...new Set([...x.excludedControlIds, patch.exclude.controlId])] : x.excludedControlIds.filter((y) => y !== patch.exclude!.controlId); }
-      x.updatedAt = now();
-    }, { tenantId: c.tenantId, actorId: c.user.id, action: patch.status ? "package.status" : patch.gapNote ? "package.gap_note" : "package.scope", entity: id, summary: patch.status ? `Set ${id} to ${labels[patch.status]}.` : patch.gapNote ? `${patch.gapNote.note ? "Acknowledged" : "Cleared acknowledgement for"} gap ${patch.gapNote.controlId} in ${id}.` : `${patch.exclude!.excluded ? "Excluded" : "Included"} ${patch.exclude!.controlId} in ${id}.` });
-    return item({ ok: true });
-  }),
-  /** POST /v1/packages/:id/share */
-  share: (id: string, auditorUserIds: string[]) => request("POST", `/v1/packages/${id}/share`, () => {
-    const c = ctx(); need(c, "packages.share");
-    const p = assertTenant(c, c.db.packages.find((x) => x.id === id), "Package");
-    const r = E.packageReadiness(c.db, p);
-    if (!r.canMarkReady) throw new HttpError(409, "gaps_open", "Resolve or acknowledge every gap before sharing.");
-    if (!auditorUserIds.length) throw new HttpError(422, "validation_failed", "Choose at least one auditor.", { auditors: "Choose at least one auditor." });
-    commit((d) => { const x = d.packages.find((y) => y.id === id)!; x.auditorUserIds = auditorUserIds; x.status = "shared"; x.updatedAt = now(); },
-      { tenantId: c.tenantId, actorId: c.user.id, action: "package.shared", entity: id, summary: `Gave ${auditorUserIds.map((u) => userName(c.db, u)).join(", ")} access to ${id}.` },
-      { tenantId: c.tenantId, title: "Evidence package shared with you", body: `${p.name} is available in your auditor workspace.`, href: `/audits/${id}`, kind: "audit", userIds: auditorUserIds });
-    return item({ ok: true });
-  }),
+  list: () => httpRequest<ApiList<PackageSummary>>("GET", "/v1/packages"),
+  get: (id: string) => httpRequest<ApiItem<PackageDetail>>("GET", `/v1/packages/${encodeURIComponent(id)}`),
+  preview: (input: PackagePeriod) => httpRequest<ApiItem<(Readiness & { automated: number; manual: number }) | null>>("POST", "/v1/packages/preview", input),
+  create: (input: PackagePeriod & { auditType: string; name: string; auditorFirm: string; auditorContact: string }) =>
+    httpRequest<ApiItem<EvidencePackage>>("POST", "/v1/packages", input),
+  update: (id: string, patch: { status?: EvidencePackage["status"]; gapNote?: { controlId: string; note: string | null }; exclude?: { controlId: string; excluded: boolean } }) =>
+    httpRequest<ApiItem<{ ok: true }>>("PATCH", `/v1/packages/${encodeURIComponent(id)}`, patch),
+  share: (id: string, auditorUserIds: string[]) =>
+    httpRequest<ApiItem<{ ok: true }>>("POST", `/v1/packages/${encodeURIComponent(id)}/share`, { auditorUserIds }),
 };
 
 // ---------------------------------------------------------------- dashboard, activity, notifications, reports
@@ -668,31 +498,12 @@ export const dashboardApi = {
 };
 
 export const activityApi = {
-  /** GET /v1/audit-log */
-  list: () => request("GET", "/v1/audit-log", () => {
-    const c = ctx(); need(c, "activity.view");
-    return list(c.db.auditLog.filter((l) => l.tenantId === c.tenantId).map((l) => ({ ...l, actorName: userName(c.db, l.actorId) })));
-  }),
+  list: () => httpRequest<ApiList<AuditLogEntry & { actorName: string }>>("GET", "/v1/audit-log"),
 };
-
 export const notificationsApi = {
-  /** GET /v1/notifications */
-  list: () => request("GET", "/v1/notifications", () => {
-    const c = ctx();
-    return list(c.db.notifications.filter((n) => n.userId === c.user.id && n.tenantId === c.tenantId));
-  }),
-  /** POST /v1/notifications/:id/read */
-  markRead: (id: string) => request("POST", `/v1/notifications/${id}/read`, () => {
-    const c = ctx();
-    commit((d) => { const n = d.notifications.find((x) => x.id === id && x.userId === c.user.id); if (n) n.read = true; });
-    return item({ ok: true });
-  }),
-  /** POST /v1/notifications/read-all */
-  markAllRead: () => request("POST", "/v1/notifications/read-all", () => {
-    const c = ctx();
-    commit((d) => { for (const n of d.notifications) if (n.userId === c.user.id && n.tenantId === c.tenantId) n.read = true; });
-    return item({ ok: true });
-  }),
+  list: () => httpRequest<ApiList<Notification>>("GET", "/v1/notifications"),
+  markRead: (id: string) => httpRequest<ApiItem<{ ok: true }>>("POST", `/v1/notifications/${encodeURIComponent(id)}/read`, {}),
+  markAllRead: () => httpRequest<ApiItem<{ ok: true }>>("POST", "/v1/notifications/read-all", {}),
 };
 
 export const reportsApi = {
