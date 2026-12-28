@@ -203,7 +203,7 @@ function Notifications() {
       {unread > 0 && <span aria-hidden="true" className="tnum pointer-events-none absolute -right-1 -top-1 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-danger-700 px-1 text-[11px] font-bold text-white dark:bg-danger-600 dark:text-canvas">{unread > 9 ? "9+" : unread}</span>}
       <AnimatePresence>
         {open && (
-          <motion.div role="dialog" aria-label="Notifications" className="absolute right-0 top-[calc(100%+6px)] z-[70] w-[min(380px,calc(100vw-24px))] overflow-hidden rounded-xl border border-line bg-surface shadow-popover"
+          <motion.div role="dialog" aria-label="Notifications" className="notification-popover absolute right-0 top-[calc(100%+6px)] z-[70] w-[min(380px,calc(100vw-24px))] overflow-hidden rounded-xl border border-line bg-surface shadow-popover"
             initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.16 }}>
             <div className="flex items-center gap-2 border-b border-line px-4 py-3">
               <h2 className="text-sm font-semibold">Notifications</h2>
