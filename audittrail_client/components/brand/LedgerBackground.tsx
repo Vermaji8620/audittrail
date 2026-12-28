@@ -2,7 +2,7 @@
 // Fades out above the page-title zone and gathers toward the lower right, away from primary actions.
 export function LedgerBackground() {
   const pins: [number, number, string][] = [
-    [192, 384, "CC6.1"], [480, 576, "A.8.24"], [864, 480, "CIS 2.1.1"], [672, 768, "CC7.2"], [1056, 672, "EVD-55120"], [288, 864, "CC8.1"], [1248, 864, "A.8.15"],
+    [192, 384, "CC6.1"], [480, 576, "A.8.24"], [864, 480, "CIS 2.1.1"], [672, 768, "CC7.2"], [288, 864, "CC8.1"], [1248, 864, "A.8.15"],
   ];
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden print:hidden" style={{ opacity: "var(--bg-strength)" }}>

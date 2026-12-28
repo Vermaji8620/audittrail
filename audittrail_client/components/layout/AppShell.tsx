@@ -22,12 +22,30 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const pathname = usePathname();
-  const { viewingAs } = useApp();
+  const router = useRouter();
+  const { viewingAs, tenants, switchOrganization } = useApp();
+  const { push } = useToast();
 
   useEffect(() => { try { setCollapsed(localStorage.getItem("audittrail.sidebar") === "collapsed"); } catch { /* ignore */ } }, []);
   const toggleCollapsed = () => setCollapsed((c) => { try { localStorage.setItem("audittrail.sidebar", c ? "open" : "collapsed"); } catch { /* ignore */ } return !c; });
   useEffect(() => { setMobileOpen(false); }, [pathname]);
+  useEffect(() => { if (switchingTo?.startsWith("/") && pathname === switchingTo) setSwitchingTo(null); }, [pathname, switchingTo]);
+
+  const switchTenant = async (id: string) => {
+    setSwitchingTo("switching");
+    try {
+      const nextRole = await switchOrganization(id);
+      const destination = nextRole === "auditor" ? "/audits" : nextRole === "cloud_engineer" ? "/findings" : "/dashboard";
+      if (pathname === destination) setSwitchingTo(null);
+      else { setSwitchingTo(destination); router.replace(destination); }
+      push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` });
+    } catch {
+      setSwitchingTo(null);
+      push({ tone: "error", title: "Couldn't switch organization" });
+    }
+  };
 
   // scan workers run in the browser in this build
 
@@ -40,11 +58,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  if (switchingTo) return (
+    <div className="grid min-h-screen place-items-center bg-canvas px-6" role="status" aria-live="polite">
+      <div className="text-center">
+        <LogoMark size={36} />
+        <p className="mt-4 text-sm font-medium text-ink-700">Switching organization…</p>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex min-h-screen bg-canvas">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:shadow-popover">Skip to content</a>
       <aside className={cx("hidden shrink-0 border-r border-line bg-surface transition-[width] duration-300 ease-out lg:block print:hidden", collapsed ? "w-[72px]" : "w-[252px]")}>
-        <div className="sticky top-0 h-screen"><Sidebar collapsed={collapsed} onToggle={toggleCollapsed} /></div>
+        <div className="sticky top-0 h-screen"><Sidebar collapsed={collapsed} onToggle={toggleCollapsed} onSwitchTenant={switchTenant} /></div>
       </aside>
       <AnimatePresence>
         {mobileOpen && (
@@ -52,7 +79,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <motion.div className="absolute inset-0 bg-ink-900/40 dark:bg-black/60" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setMobileOpen(false)} />
             <motion.aside role="dialog" aria-modal="true" aria-label="Navigation" className="absolute left-0 top-0 h-full w-[280px] border-r border-line bg-surface shadow-popover"
               initial={{ x: -280 }} animate={{ x: 0 }} exit={{ x: -280 }} transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}>
-              <Sidebar collapsed={false} onClose={() => setMobileOpen(false)} />
+              <Sidebar collapsed={false} onClose={() => setMobileOpen(false)} onSwitchTenant={switchTenant} />
             </motion.aside>
           </div>
         )}
@@ -71,16 +98,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
+function Sidebar({ collapsed, onToggle, onClose, onSwitchTenant }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void; onSwitchTenant: (id: string) => void }) {
   const pathname = usePathname();
-  const { role, tenant, tenants, switchOrganization } = useApp();
-  const router = useRouter();
-  const { push } = useToast();
+  const { role, tenant, tenants } = useApp();
   const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => canOpen(role, i.href)) })).filter((g) => g.items.length);
-  const switchTenant = async (id: string) => {
-    try { const nextRole = await switchOrganization(id); router.push(nextRole === "auditor" ? "/audits" : "/dashboard"); push({ tone: "success", title: `Switched to ${tenants.find((t) => t.id === id)?.name}` }); }
-    catch { push({ tone: "error", title: "Couldn't switch organization" }); }
-  };
   return (
     <nav aria-label="Main" className="flex h-full flex-col">
       <div className={cx("flex items-center gap-2 px-4 pb-3 pt-4", collapsed && "justify-center px-2")}>
@@ -92,7 +113,7 @@ function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggl
       </div>
       <div className={cx("px-3 pb-2", collapsed && "px-2")}>
         <Menu label="Switch organization" align="start" width={260}
-          items={tenants.map((t) => ({ label: t.name, checked: t.id === tenant?.id, onSelect: () => t.id !== tenant?.id && switchTenant(t.id) }))}
+          items={tenants.map((t) => ({ label: t.name, checked: t.id === tenant?.id, onSelect: () => t.id !== tenant?.id && onSwitchTenant(t.id) }))}
           trigger={({ toggle, ref, props }) => (
             <button ref={ref} type="button" onClick={toggle} {...props} title={tenant?.name} aria-label={`Organization: ${tenant?.name}. Switch organization`}
               className={cx("flex w-full items-center gap-2.5 rounded-[10px] border border-line bg-canvas p-2 text-left transition-colors hover:border-line-strong", collapsed && "justify-center p-1.5")}>
