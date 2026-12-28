@@ -46,15 +46,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[85] flex items-start justify-center p-3 pt-[10vh]">
+        <div className="palette-overlay fixed inset-0 z-[85] flex items-start justify-center p-3 pt-[10vh]">
           <motion.div className="absolute inset-0 bg-ink-900/45 dark:bg-black/60" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-          <motion.div role="dialog" aria-modal="true" aria-label="Search" className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-surface shadow-popover"
+          <motion.div role="dialog" aria-modal="true" aria-label="Search" className="palette-dialog relative min-w-0 w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-surface shadow-popover"
             initial={{ opacity: 0, y: -8, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}>
-            <div className="flex items-center gap-3 border-b border-line px-4">
+            <div className="flex min-w-0 items-center gap-3 border-b border-line px-4">
               <Icon name="search" size={20} className="text-ink-500" />
               <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} role="combobox" aria-expanded={all.length > 0} aria-controls="palette-list" aria-activedescendant={all[active] ? `pal-${active}` : undefined}
-                placeholder="Search findings, accounts, checks, controls, audits" aria-label="Search" className="h-14 flex-1 bg-transparent text-[15px] text-ink-900 placeholder:text-ink-400 focus:outline-none" />
-              <Kbd>Esc</Kbd>
+                placeholder="Search findings, accounts, checks, controls, audits" aria-label="Search" className="h-14 min-w-0 flex-1 bg-transparent text-[15px] text-ink-900 placeholder:text-ink-400 focus:outline-none" />
+              <span className="shrink-0"><Kbd>Esc</Kbd></span>
             </div>
             <ul id="palette-list" role="listbox" aria-label="Results" className="max-h-[60vh] overflow-y-auto py-2">
               {all.length === 0 && <li className="px-4 py-8 text-center text-sm text-ink-500">{loading ? "Searching…" : q.length >= 2 ? `No matches for "${q}".` : "Type at least two characters to search records."}</li>}
