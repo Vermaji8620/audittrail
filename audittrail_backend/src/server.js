@@ -5,10 +5,10 @@ import cors from 'cors';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DEMO_SCAN_RULES } from './demo-rules.js';
-import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS } from './catalog.js';
+import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS, matchesResource } from './catalog.js';
 import { closeRepositories, connectRepositories, findMany, findOne, findRateLimit, incrementRateLimit, insert, nextId, replace, update, updateMany } from './repositories.js';
 import { can, canDelegateRole, canOn } from './permissions.js';
-import { assessmentCounts, assessmentScore } from './scoring.js';
+import { assessmentCounts, assessmentScore, aggregateCheckStatus, resultStatusAt } from './scoring.js';
 
 const app=express();
 app.disable('x-powered-by');
@@ -355,18 +355,29 @@ async function runSimulatedScan(q,account,{retryOf}={}){
   let opened=0,resolved=0;
   const results=[],verified=new Set();
   const resources=await findMany('resources',scoped(q,{accountId:account.id}));
-  const targets=resources.length?resources:[{id:undefined}];
+  const evaluatedResources=new Set();
   const counts={passed:0,failed:0,pending:0,excluded:0};
   for(const rule of rules){
+    const targets=resources.filter(resource=>matchesResource(rule,account,resource));
+    if(!targets.length){
+      // The AWS walkthrough has explicit IAM outcomes even when its inventory only contains a bucket.
+      const recordedPass=account.id==='ACC-0001' && account.checkOverrides?.[rule.id]==='passed';
+      const status=recordedPass?'passed':'pending';
+      counts[status]++;
+      results.push({id:scanId+':'+rule.id,tenantId:q.ctx.tenantId,scanId,accountId:account.id,
+        checkId:rule.id,status,evaluatedAt:startedAt,source:recordedPass?'stored_demo_configuration':'missing_resource'});
+      continue;
+    }
     const simpleRule=DEMO_SCAN_RULES.find(x=>x.id===rule.id);
     const fallback=!simpleRule&&account.id!=='ACC-0001'?'pending':simpleRule&&account.configurations?.[simpleRule.configKey]!==simpleRule.expected?'failed':'passed';
     const outcomes=[];
     for(const resource of targets){
+      evaluatedResources.add(resource.id);
       const status=simulatedResult(account,resource.id,rule,fallback);
       if(!Object.hasOwn(counts,status))fail(422,'Unsupported simulated check result.');
       const old=await findOne('findings',scoped(q,{accountId:account.id,resourceId:resource.id,checkId:rule.id,status:{$ne:'resolved'}}));
       let findingId=old?.id;
-      if(status==='failed'&&!old&&resource.id){
+      if(status==='failed'&&!old){
         const finding={id:await nextId('FND'),tenantId:q.ctx.tenantId,checkId:rule.id,resourceId:resource.id,accountId:account.id,severity:rule.severity,status:'open',firstSeen:startedAt,lastSeen:startedAt,history:[{at:startedAt,by:'system',type:'opened',text:'Simulated scan detected a configuration issue.'}]};
         await insert('findings',finding);
         await audit(q,'finding.opened',finding.id,'Detected by '+scanId);
@@ -382,7 +393,7 @@ async function runSimulatedScan(q,account,{retryOf}={}){
       outcomes.push(status);
       results.push({id:scanId+':'+rule.id+(targets.length>1?':'+resource.id:''),tenantId:q.ctx.tenantId,scanId,accountId:account.id,resourceId:resource.id,checkId:rule.id,status,evaluatedAt:startedAt,findingId,source:account.checkOverrides?.[rule.id]||account.resourceOverrides?.[resource.id]?.[rule.id]?'stored_demo_configuration':'simulated_rule'});
     }
-    counts[['failed','pending','passed','excluded'].find(state=>outcomes.includes(state))]++;
+    counts[aggregateCheckStatus(outcomes)]++;
   }
   for(const id of verified){
     const rem=await findOne('remediations',scoped(q,{id,status:'applied'}));
@@ -393,7 +404,7 @@ async function runSimulatedScan(q,account,{retryOf}={}){
       await audit(q,'remediation.verified',id,'Verified by '+scanId);
     }
   }
-  const scan={id:scanId,tenantId:q.ctx.tenantId,accountId:account.id,trigger:'on_demand',status:'completed',startedAt,finishedAt:now(),durationSec:2,pagesFetched:1,throttled:0,resourcesEvaluated:resources.length,checksRun:rules.length,opened,resolved,log:[{t:startedAt,level:'info',msg:'Simulated provider configuration scan completed.'}],requestedBy:q.ctx.user.id,progress:100,resultSummary:counts,...(retryOf?{retryOf}:{})};
+  const scan={id:scanId,tenantId:q.ctx.tenantId,accountId:account.id,trigger:'on_demand',status:'completed',startedAt,finishedAt:now(),durationSec:2,pagesFetched:1,throttled:0,resourcesEvaluated:evaluatedResources.size,checksRun:rules.length,opened,resolved,log:[{t:startedAt,level:'info',msg:'Simulated provider configuration scan completed.'}],requestedBy:q.ctx.user.id,progress:100,resultSummary:counts,...(retryOf?{retryOf}:{})};
   await audit(q,'scan.completed',scanId,'Completed simulated scan for '+account.id);
   await insert('scans',scan);
   for(const result of results)await insert('scanResults',result);
@@ -440,7 +451,7 @@ async function visibleFindings(q){
   const [findings,accounts,users,resources,settings,exceptions]=await Promise.all([findMany('findings',tenantFilter(q),{sort:{firstSeen:-1}}),findMany('accounts',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('resources',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q))]);
   const accountMap=new Map(accounts.map(x=>[x.id,x]));
   const isOpen=f=>!['resolved','risk_accepted'].includes(f.status);
-  const rows=findings.map(f=>effectiveFinding(f,exceptions)).filter(f=>{const account=accountMap.get(f.accountId),check=CHECKS.find(c=>c.id===f.checkId);return Boolean(account&&check&&account.provider===check.provider);}).map(f=>{const rule=CHECKS.find(x=>x.id===f.checkId),account=accountMap.get(f.accountId);const sla=settings?.sla||{critical:7,high:30,medium:90,low:180};const due=dueAt(f,settings);const open=isOpen(f);return {...f,history:[],checkTitle:rule?.title||f.checkId,provider:account?.provider||rule?.provider||'aws',service:rule?.service||'Cloud configuration',resourceName:resources.find(x=>x.id===f.resourceId)?.name||f.resourceId||account?.name||f.accountId,resourceType:rule?.resourceType||'Cloud resource',accountName:account?.name||f.accountId,assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(due).toISOString(),overdue:open&&due<Date.now(),open};});
+  const rows=findings.map(f=>effectiveFinding(f,exceptions)).filter(f=>{const account=accountMap.get(f.accountId),check=CHECKS.find(c=>c.id===f.checkId);return Boolean(account&&check&&account.provider===check.provider);}).map(f=>{const rule=CHECKS.find(x=>x.id===f.checkId),account=accountMap.get(f.accountId);const sla=settings?.sla||{critical:7,high:30,medium:90,low:180};const due=dueAt(f,settings);const open=isOpen(f);return {...f,history:[],checkTitle:rule?.title||f.checkId,provider:account?.provider||rule?.provider||'aws',service:rule?.service||'Cloud configuration',resourceName:resources.find(x=>x.id===f.resourceId)?.name||f.resourceId||account?.name||f.accountId,resourceType:resources.find(x=>x.id===f.resourceId)?.type||'Unknown',accountName:account?.name||f.accountId,assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(due).toISOString(),overdue:open&&due<Date.now(),open};});
   return rows.filter(f=>canOn(q.ctx.role,'findings.view',f.assigneeId===q.ctx.user.id||accountMap.get(f.accountId)?.ownerId===q.ctx.user.id));
 }
 app.get('/v1/findings',route(visibleFindings,{listing:true}));
@@ -485,12 +496,12 @@ app.get('/v1/dashboard',async(q,r)=>{
   const overdueAt=at=>openAt(at).filter(f=>dueAt(f,settings)<at).length;
   const overdue=overdueAt(end);
   const frameworks=organization?.frameworks||[];
+  const latestStatus=resultStatusAt(scans,scanResults);
   const resultCountsAt=(framework,at=end)=>{
     const checkIds=new Set(CONTROLS.filter(c=>c.framework===framework).flatMap(c=>c.checkIds||[]));
     const statuses=[];
     for(const account of accounts)for(const id of checkIds){const check=CHECKS.find(x=>x.id===id&&x.provider===account.provider);if(!check)continue;
-      const candidates=scanResults.filter(x=>x.accountId===account.id&&x.checkId===id&&Date.parse(x.evaluatedAt||0)<=at&&scans.some(s=>s.id===x.scanId&&['completed','partial'].includes(s.status)&&Date.parse(s.finishedAt||s.startedAt)<=at)).sort((a,b)=>Date.parse(b.evaluatedAt||0)-Date.parse(a.evaluatedAt||0));
-      statuses.push(candidates[0]?.status);
+      statuses.push(latestStatus(account.id,id,at));
     }
     return assessmentCounts(statuses);
   };
@@ -505,10 +516,10 @@ app.get('/v1/dashboard',async(q,r)=>{
   const fresh=(ev,at)=>at-Date.parse(ev.collectedAt)<=(ev.kind==='manual'?(settings?.manualFreshnessDays||365):(settings?.automatedFreshnessDays||30))*86400000;
   let current=0,stale=0,missing=0;for(const c of coverControls){const items=evidence.filter(e=>e.versions?.at(-1)?.status==='approved'&&e.controlIds?.includes(c.id)&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=end);if(!items.length)missing++;else if(items.some(e=>fresh(e,end)))current++;else stale++;}
   const coverage={pct:coverControls.length?Math.round(current/coverControls.length*1000)/10:0,current,stale,missing,total:coverControls.length};
-  const series=[];for(let i=11;i>=0;i--){const d=new Date(year,month-1-i,1),monthStart=d.getTime(),monthEnd=Math.min(new Date(d.getFullYear(),d.getMonth()+1,1).getTime()-1,nowMs);if(monthStart>nowMs)continue;const pointFindings=findings.filter(f=>Date.parse(f.firstSeen)>=monthStart&&Date.parse(f.firstSeen)<=monthEnd);const pointScores={};for(const fw of frameworks)pointScores[fw]=scoreAt(fw,monthEnd);series.push({key:`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,label:d.toLocaleString('en-US',{month:'short'}),opened:pointFindings.length,resolved:findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=monthStart&&Date.parse(f.resolvedAt)<=monthEnd).length,open:openAt(monthEnd).length,scores:pointScores});}
+  const series=[];for(let i=11;i>=0;i--){const d=new Date(Date.UTC(year,month-1-i,1)),monthStart=d.getTime(),monthEnd=Math.min(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,1)-1,nowMs);if(monthStart>nowMs)continue;const pointFindings=findings.filter(f=>Date.parse(f.firstSeen)>=monthStart&&Date.parse(f.firstSeen)<=monthEnd);const pointScores={};for(const fw of frameworks)pointScores[fw]=scoreAt(fw,monthEnd);series.push({key:`${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}`,label:d.toLocaleString('en-US',{month:'short',timeZone:'UTC'}),opened:pointFindings.length,resolved:findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=monthStart&&Date.parse(f.resolvedAt)<=monthEnd).length,open:openAt(monthEnd).length,scores:pointScores});}
   const selectedPackage=packages.filter(p=>p.status!=='closed').sort((a,b)=>String(a.periodEnd).localeCompare(String(b.periodEnd)))[0];
   let nextPackage=null;if(selectedPackage){const packageControls=CONTROLS.filter(c=>c.framework===selectedPackage.framework&&!selectedPackage.excludedControlIds?.includes(c.id));let covered=0,acknowledged=0;for(const c of packageControls){const items=evidence.flatMap(e=>{if(!e.controlIds?.includes(c.id)||e.kind==='scan_export'||e.packageId&&e.packageId!==selectedPackage.id||Date.parse(e.periodStart)>Date.parse(selectedPackage.periodEnd)+86400000-1||Date.parse(e.periodEnd)<Date.parse(selectedPackage.periodStart))return [];const versions=['closed','shared'].includes(selectedPackage.status)?(e.versions||[]).filter(v=>selectedPackage.evidenceVersions?.some(ref=>ref.id===e.id&&ref.version===v.version)):[e.versions?.at(-1)].filter(Boolean);return versions.filter(v=>v.status==='approved').map(v=>({...e,version:v}));});if(items.some(e=>fresh(e,nowMs)))covered++;else if(selectedPackage.gapNotes?.[c.id])acknowledged++;}nextPackage={...selectedPackage,readiness:{pct:packageControls.length?Math.round(covered/packageControls.length*1000)/10:0,gaps:packageControls.length-covered,acknowledged,total:packageControls.length,covered}};}
-  const previousStart=new Date(year,month-2,1).getTime(),previousEnd=start-1;
+  const previousStart=Date.UTC(year,month-2,1),previousEnd=start-1;
   const resolvedPeriod=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=start&&Date.parse(f.resolvedAt)<=end);
   const mttr=resolvedPeriod.length?Math.round(resolvedPeriod.reduce((sum,f)=>sum+(Date.parse(f.resolvedAt)-Date.parse(f.firstSeen))/86400000,0)/resolvedPeriod.length*10)/10:null;
   const priorResolved=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=previousStart&&Date.parse(f.resolvedAt)<=previousEnd);
@@ -583,24 +594,24 @@ app.get('/v1/reports/data',route(async q=>{
   const openFindings=openAt(period.end).map(makeFinding),resolvedInPeriod=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=period.start&&Date.parse(f.resolvedAt)<=period.end).map(makeFinding);
   const severity={critical:0,high:0,medium:0,low:0};for(const f of openFindings)if(severity[f.severity]!==undefined)severity[f.severity]++;
   const [scanResults,scans]=await Promise.all([findMany('scanResults',tenantFilter(q)),findMany('scans',tenantFilter(q))]);
-  const latestResult=(accountId,checkId,at)=>scanResults.filter(x=>x.accountId===accountId&&x.checkId===checkId&&Date.parse(x.evaluatedAt||0)<=at&&scans.some(s=>s.id===x.scanId&&['completed','partial'].includes(s.status)&&Date.parse(s.finishedAt||s.startedAt)<=at)).sort((a,b)=>Date.parse(b.evaluatedAt||0)-Date.parse(a.evaluatedAt||0))[0];
+  const latestStatus=resultStatusAt(scans,scanResults);
   const scores=(org.frameworks||[]).map(framework=>{
     const controls=CONTROLS.filter(c=>c.framework===framework);let passing=0,failing=0,partial=0,manual=0;
     const rows=controls.map(c=>{
       const checks=c.checkIds.map(id=>CHECKS.find(x=>x.id===id)).filter(x=>x&&accounts.some(a=>a.provider===x.provider));
       if(!checks.length){manual++;return {ref:c.ref,title:c.title,domain:c.domain,status:'manual',ratio:null,open:0,pending:0,excluded:0};}
-      const counts=assessmentCounts(checks.flatMap(ch=>accounts.filter(a=>a.provider===ch.provider).map(account=>latestResult(account.id,ch.id,period.end)?.status)));
+      const counts=assessmentCounts(checks.flatMap(ch=>accounts.filter(a=>a.provider===ch.provider).map(account=>latestStatus(account.id,ch.id,period.end))));
       const {passed,failed,pending,excluded}=counts,ratio=assessmentScore(counts)===null?null:assessmentScore(counts)/100,status=passed+failed===0?'not_assessed':failed===0?'passing':passed===0?'failing':'partial';
       if(status==='passing')passing++;else if(status==='failing')failing++;else if(status==='partial')partial++;
       return {ref:c.ref,title:c.title,domain:c.domain,status,ratio,open:openFindings.filter(f=>c.checkIds.includes(f.checkId)).length,pending,excluded};
     });
     const checkIds=new Set(controls.flatMap(c=>c.checkIds||[]));
-    const total=assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestResult(account.id,id,period.end)?.status)));
+    const total=assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestStatus(account.id,id,period.end))));
     return {framework:{key:framework,name:FRAMEWORKS.find(f=>f.key===framework)?.name||framework,shortName:framework,version:''},score:{...total,score:assessmentScore(total),passing,partial,failing,manual},controls:rows};
   });
   const scoreAt=(framework,at)=>{
     const checkIds=new Set(CONTROLS.filter(c=>c.framework===framework).flatMap(c=>c.checkIds||[]));
-    return assessmentScore(assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestResult(account.id,id,at)?.status))));
+    return assessmentScore(assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestStatus(account.id,id,at)))));
   };
   const current=evidence.filter(e=>e.versions?.at(-1)?.status==='approved'&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=period.end);
   const cover=CONTROLS.filter(c=>(org.frameworks||[]).includes(c.framework));const covered=cover.filter(c=>current.some(e=>e.controlIds?.includes(c.id)&&period.end-Date.parse(e.collectedAt)<=(e.kind==='manual'?(settings?.manualFreshnessDays||365):(settings?.automatedFreshnessDays||30))*86400000)).length;

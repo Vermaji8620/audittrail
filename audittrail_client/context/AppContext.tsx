@@ -41,12 +41,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role } | null>(null);
   const [serverPeriods, setServerPeriods] = useState<Record<string, string[]>>({});
   const switchOrganization = useCallback(async (tenantId: string) => {
-    await meApi.switchTenant(tenantId);
     try {
+      const switched = await meApi.switchTenant(tenantId);
       const result = await meApi.get();
       const { session: refreshedSession, ...refreshedProfile } = result.data;
-      writeSession({ ...refreshedSession, role: result.data.role });
+      if (refreshedSession.tenantId !== switched.data.tenantId || result.data.role !== switched.data.role) {
+        throw new Error("Organization session did not match the selected membership.");
+      }
       setProfile(refreshedProfile);
+      writeSession({ ...refreshedSession, role: result.data.role });
       return result.data.role;
     } catch (error) {
       writeSession(null);

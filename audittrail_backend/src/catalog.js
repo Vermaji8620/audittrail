@@ -5,3 +5,9 @@ export const CATALOG_VERSION=catalogue.version;
 export const FRAMEWORKS=catalogue.frameworks;
 export const CONTROLS=catalogue.controls;
 export const CHECKS=catalogue.checks;
+
+export function matchesResource(check, account, resource) {
+  return Boolean(resource?.id && check.provider === account.provider &&
+    resource.tenantId === account.tenantId && resource.accountId === account.id &&
+    resource.type === check.resourceType);
+}
