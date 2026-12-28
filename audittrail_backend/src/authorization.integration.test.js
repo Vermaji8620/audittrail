@@ -505,6 +505,7 @@ test('report data and history are tenant-scoped, validated and persisted with au
   assert.equal(data.body.data.summary.open,dashboard.body.data.open);
   assert.deepEqual(data.body.data.summary.severity,dashboard.body.data.severity);
   assert.equal(data.body.data.summary.overdue,dashboard.body.data.overdue);
+  assert.deepEqual(data.body.data.summary.coverage,{pct:dashboard.body.data.coverage.pct,current:dashboard.body.data.coverage.current,total:dashboard.body.data.coverage.total});
   assert.deepEqual(data.body.data.summary.scores.map(({framework,score,prev})=>({framework,score,prev})),dashboard.body.data.scores.map(({framework,score,prev})=>({framework,score,prev})));
   const reportScore=data.body.data.frameworks[0].score;
   assert.equal(reportScore.score,reportScore.passed+reportScore.failed?Math.round(reportScore.passed/(reportScore.passed+reportScore.failed)*1000)/10:null);
