@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, u
 import type { Role, Session, Tenant, ThemePref, User } from "@/types";
 import { getDb } from "@/services/db";
 import { isExpired, onSession, readSession, touchSession, writeSession } from "@/services/session";
-import { meApi } from "@/services/api";
+import { meApi, reportsApi } from "@/services/api";
 import { useDataVersion } from "@/hooks/useApi";
 import { availableMonths } from "@/lib/engine";
 
@@ -39,6 +39,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [mounted, setMounted] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role } | null>(null);
+  const [serverPeriods, setServerPeriods] = useState<Record<string, string[]>>({});
   const switchOrganization = useCallback(async (tenantId: string) => {
     await meApi.switchTenant(tenantId);
     try {
@@ -63,6 +64,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   const session = useSyncExternalStore(onSession, readSessionSnapshot, serverSnapshot);
   const version = useDataVersion();
+  useEffect(() => {
+    const tenantId = session?.tenantId;
+    if (!tenantId || !profile?.role || profile.role === "auditor") return;
+    let active = true;
+    reportsApi.periods().then((result) => { if (active) setServerPeriods((current) => ({ ...current, [tenantId]: result.data })); }).catch(() => {});
+    return () => { active = false; };
+  }, [session?.tenantId, profile?.role]);
   useEffect(() => {
     let active = true;
     if (!session?.tenantId) { setProfile(null); return; }
@@ -114,9 +122,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const user = profile?.user;
     const tenants = profile?.tenants ?? [];
     const tenant = tenants.find((t) => t.id === session?.tenantId);
-    return { user, tenant, tenants, role: profile?.role, memberRole: profile?.memberRole, expired: session ? isExpired(session) : false, periods: availableMonths(db) };
+    const periods = serverPeriods[session?.tenantId ?? ""] ?? availableMonths(db);
+    return { user, tenant, tenants, role: profile?.role, memberRole: profile?.memberRole, expired: session ? isExpired(session) : false, periods };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, session, profile, version, tick]);
+  }, [mounted, session, profile, version, tick, serverPeriods]);
 
   // apply the signed-in user's saved preferences once per user
   const [prefUser, setPrefUser] = useState<string | null>(null);

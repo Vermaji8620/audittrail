@@ -8,6 +8,7 @@ import { DEMO_SCAN_RULES } from './demo-rules.js';
 import { CATALOG_VERSION, CHECKS, CONTROLS, FRAMEWORKS } from './catalog.js';
 import { closeRepositories, connectRepositories, findMany, findOne, findRateLimit, incrementRateLimit, insert, nextId, replace, update, updateMany } from './repositories.js';
 import { can, canDelegateRole, canOn } from './permissions.js';
+import { assessmentCounts, assessmentScore } from './scoring.js';
 
 const app=express();
 app.disable('x-powered-by');
@@ -20,6 +21,7 @@ const item=data=>({data});
 const list=data=>({data,meta:{total:data.length,page:1,pageSize:data.length||1}});
 const err=(res,status,code,message,fields)=>res.status(status).json({status,code,message,...(fields?{fields}:{})});
 const now=()=>new Date().toISOString();
+const reportSnapshotId=data=>createHash('sha256').update(JSON.stringify(data)).digest('hex');
 const cookieName=process.env.NODE_ENV==='production'?'__Host-audittrail_session':'audittrail_session';
 const production=process.env.NODE_ENV==='production';
 const cookieOptions={httpOnly:true,secure:production,sameSite:production?'none':'lax',path:'/',maxAge:8*60*60*1000};
@@ -236,7 +238,7 @@ app.patch('/v1/users/:id',async(q,r)=>{
   if(patch.status)await update('users',{id:user.id},{status:patch.status});
   if(patch.status==='deactivated')await updateMany('sessions',{userId:user.id,revokedAt:{$exists:false}},{revokedAt:now()});
   const action=patch.role?'user.role_changed':'user.status_changed';
-  const roleNames={owner:'Owner',compliance_manager:'Compliance Manager',security_engineer:'Security Engineer',cloud_engineer:'Cloud Engineer',auditor:'Auditor',viewer:'Viewer'};
+  const roleNames={owner:'Administrator',compliance_manager:'Compliance manager',security_engineer:'Security engineer',cloud_engineer:'Team member',auditor:'Auditor',viewer:'Team member'};
   const summary=patch.role?`Changed ${user.name}'s role to ${roleNames[patch.role]}.`:`${patch.status==='deactivated'?'Deactivated':'Reactivated'} ${user.name}.`;
   await insert('auditEvents',{id:await nextId('LOG'),tenantId:q.ctx.tenantId,at:now(),actorId:q.ctx.user.id,action,entity:user.id,summary});
   r.json(item({ok:true}));
@@ -467,12 +469,14 @@ app.get('/v1/checks',async(q,r)=>{if(!can(q.ctx.role,'checks.view'))return deny(
 app.get('/v1/frameworks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(list(FRAMEWORKS.filter(f=>allowed.has(f.key))));});
 app.get('/v1/dashboard',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);
-  const [findings,scans,accounts,resources,evidence,packages,settings,exceptions,organization]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q)),findOne('organizations',{id:q.ctx.tenantId})]);
+  const [findings,scans,scanResults,accounts,resources,evidence,packages,settings,exceptions,organization]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('scanResults',tenantFilter(q)),findMany('accounts',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q)),findOne('organizations',{id:q.ctx.tenantId})]);
   const nowMs=Date.now();
-  const match=String(q.query.period||'').match(/^(\d{4})-(\d{2})$/);
-  const year=match?Number(match[1]):new Date().getFullYear(),month=match?Number(match[2]):new Date().getMonth()+1;
-  const start=new Date(year,month-1,1).getTime(),end=Math.min(new Date(year,month,1).getTime()-1,nowMs);
-  const period={key:`${year}-${String(month).padStart(2,'0')}`,label:new Date(year,month-1,1).toLocaleString('en-US',{month:'long',year:'numeric'}),start,end};
+  const currentMonth=`${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth()+1).padStart(2,'0')}`;
+  const requestedPeriod=String(q.query.period||currentMonth),periodMatch=requestedPeriod.match(/^(\d{4})-(\d{2})$/);
+  if(!periodMatch||Number(periodMatch[2])<1||Number(periodMatch[2])>12)return err(r,422,'invalid_period','Choose a valid dashboard month.');
+  if(Date.UTC(Number(periodMatch[1]),Number(periodMatch[2])-1,1)>nowMs)return err(r,422,'invalid_period','Dashboard periods cannot start in the future.');
+  const period=reportPeriod(requestedPeriod),{start,end}=period;
+  const [year,month]=period.key.split('-').map(Number);
 
   const openAt=at=>findings.filter(f=>Date.parse(f.firstSeen)<=at&&(!f.resolvedAt||Date.parse(f.resolvedAt)>at)&&!activeException(f,exceptions,at)&&!(f.status==='risk_accepted'&&!exceptions.some(e=>e.findingIds?.includes(f.id)&&['approved','expired'].includes(e.status))));
   const open=openAt(end);
@@ -481,15 +485,17 @@ app.get('/v1/dashboard',async(q,r)=>{
   const overdueAt=at=>openAt(at).filter(f=>dueAt(f,settings)<at).length;
   const overdue=overdueAt(end);
   const frameworks=organization?.frameworks||[];
-  const scoreAt=(framework,at=end)=>{
-    const controls=CONTROLS.filter(c=>c.framework===framework);
-    const applicable=controls.filter(c=>c.automated!==false&&c.checkIds?.some(id=>{const check=CHECKS.find(x=>x.id===id);return check&&accounts.some(a=>a.provider===check.provider);}));
-    if(!applicable.length)return null;
-    const active=openAt(at);
-    const ratios=applicable.map(c=>{const ids=c.checkIds.filter(id=>{const check=CHECKS.find(x=>x.id===id);return check&&accounts.some(a=>a.provider===check.provider);});const failing=new Set(active.filter(f=>ids.includes(f.checkId)).map(f=>f.checkId));return ids.length?(ids.length-failing.size)/ids.length:0;});
-    return Math.round(ratios.reduce((a,b)=>a+b,0)/ratios.length*1000)/10;
+  const resultCountsAt=(framework,at=end)=>{
+    const checkIds=new Set(CONTROLS.filter(c=>c.framework===framework).flatMap(c=>c.checkIds||[]));
+    const statuses=[];
+    for(const account of accounts)for(const id of checkIds){const check=CHECKS.find(x=>x.id===id&&x.provider===account.provider);if(!check)continue;
+      const candidates=scanResults.filter(x=>x.accountId===account.id&&x.checkId===id&&Date.parse(x.evaluatedAt||0)<=at&&scans.some(s=>s.id===x.scanId&&['completed','partial'].includes(s.status)&&Date.parse(s.finishedAt||s.startedAt)<=at)).sort((a,b)=>Date.parse(b.evaluatedAt||0)-Date.parse(a.evaluatedAt||0));
+      statuses.push(candidates[0]?.status);
+    }
+    return assessmentCounts(statuses);
   };
-  const scores=frameworks.map(framework=>({framework,score:scoreAt(framework),prev:scoreAt(framework,start-1)}));
+  const scoreAt=(framework,at=end)=>assessmentScore(resultCountsAt(framework,at));
+  const scores=frameworks.map(framework=>({...resultCountsAt(framework),framework,score:scoreAt(framework),prev:scoreAt(framework,start-1)}));
   const accountBrief=accounts.map(a=>({id:a.id,name:a.name,provider:a.provider,status:a.status}));
   const byProvider={};for(const a of accounts)byProvider[a.provider]??={critical:0,high:0,medium:0,low:0};for(const f of open){const a=accounts.find(x=>x.id===f.accountId);if(a&&byProvider[a.provider])byProvider[a.provider][f.severity]++;}
   const topMap=new Map();for(const f of open){const current=topMap.get(f.checkId)||{count:0,resources:new Set()};current.count++;if(f.resourceId)current.resources.add(f.resourceId);topMap.set(f.checkId,current);}
@@ -501,7 +507,7 @@ app.get('/v1/dashboard',async(q,r)=>{
   const coverage={pct:coverControls.length?Math.round(current/coverControls.length*1000)/10:0,current,stale,missing,total:coverControls.length};
   const series=[];for(let i=11;i>=0;i--){const d=new Date(year,month-1-i,1),monthStart=d.getTime(),monthEnd=Math.min(new Date(d.getFullYear(),d.getMonth()+1,1).getTime()-1,nowMs);if(monthStart>nowMs)continue;const pointFindings=findings.filter(f=>Date.parse(f.firstSeen)>=monthStart&&Date.parse(f.firstSeen)<=monthEnd);const pointScores={};for(const fw of frameworks)pointScores[fw]=scoreAt(fw,monthEnd);series.push({key:`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`,label:d.toLocaleString('en-US',{month:'short'}),opened:pointFindings.length,resolved:findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=monthStart&&Date.parse(f.resolvedAt)<=monthEnd).length,open:openAt(monthEnd).length,scores:pointScores});}
   const selectedPackage=packages.filter(p=>p.status!=='closed').sort((a,b)=>String(a.periodEnd).localeCompare(String(b.periodEnd)))[0];
-  let nextPackage=null;if(selectedPackage){const packageControls=CONTROLS.filter(c=>c.framework===selectedPackage.framework&&!selectedPackage.excludedControlIds?.includes(c.id));let covered=0,acknowledged=0;for(const c of packageControls){const items=evidence.filter(e=>e.versions?.at(-1)?.status==='approved'&&e.controlIds?.includes(c.id)&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=Math.min(Date.parse(selectedPackage.periodEnd),nowMs));if(items.some(e=>fresh(e,Math.min(Date.parse(selectedPackage.periodEnd),nowMs))))covered++;else if(selectedPackage.gapNotes?.[c.id])acknowledged++;}nextPackage={...selectedPackage,readiness:{pct:packageControls.length?Math.round(covered/packageControls.length*1000)/10:0,gaps:packageControls.length-covered,acknowledged,total:packageControls.length,covered}};}
+  let nextPackage=null;if(selectedPackage){const packageControls=CONTROLS.filter(c=>c.framework===selectedPackage.framework&&!selectedPackage.excludedControlIds?.includes(c.id));let covered=0,acknowledged=0;for(const c of packageControls){const items=evidence.flatMap(e=>{if(!e.controlIds?.includes(c.id)||e.kind==='scan_export'||e.packageId&&e.packageId!==selectedPackage.id||Date.parse(e.periodStart)>Date.parse(selectedPackage.periodEnd)+86400000-1||Date.parse(e.periodEnd)<Date.parse(selectedPackage.periodStart))return [];const versions=['closed','shared'].includes(selectedPackage.status)?(e.versions||[]).filter(v=>selectedPackage.evidenceVersions?.some(ref=>ref.id===e.id&&ref.version===v.version)):[e.versions?.at(-1)].filter(Boolean);return versions.filter(v=>v.status==='approved').map(v=>({...e,version:v}));});if(items.some(e=>fresh(e,nowMs)))covered++;else if(selectedPackage.gapNotes?.[c.id])acknowledged++;}nextPackage={...selectedPackage,readiness:{pct:packageControls.length?Math.round(covered/packageControls.length*1000)/10:0,gaps:packageControls.length-covered,acknowledged,total:packageControls.length,covered}};}
   const previousStart=new Date(year,month-2,1).getTime(),previousEnd=start-1;
   const resolvedPeriod=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=start&&Date.parse(f.resolvedAt)<=end);
   const mttr=resolvedPeriod.length?Math.round(resolvedPeriod.reduce((sum,f)=>sum+(Date.parse(f.resolvedAt)-Date.parse(f.firstSeen))/86400000,0)/resolvedPeriod.length*10)/10:null;
@@ -511,6 +517,98 @@ app.get('/v1/dashboard',async(q,r)=>{
   const latest=[...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt))[0];
   r.json(item({scores,open:open.length,severity,overdue,overduePrev:overdueAt(previousEnd),mttr,mttrPrev,coverage,hoursSaved,accounts:accountBrief,series,top,byProvider,nextPackage,lastScanAt:latest?.finishedAt||latest?.startedAt||null,checksEvaluated:CHECKS.filter(c=>accounts.some(a=>a.provider===c.provider)).length,period}));
 });
+const reportPeriod=value=>{
+  const match=String(value||'').match(/^(\d{4})-(\d{2})$/);
+  if(!match||Number(match[2])<1||Number(match[2])>12)fail(422,'Choose a valid report month.','invalid_period');
+  const year=Number(match[1]),month=Number(match[2]),start=Date.UTC(year,month-1,1),end=Math.min(Date.UTC(year,month,1)-1,Date.now());
+  if(start>Date.now())fail(422,'Report periods cannot start in the future.','invalid_period');
+  return {key:`${year}-${String(month).padStart(2,'0')}`,label:new Date(start).toLocaleString('en-US',{month:'long',year:'numeric',timeZone:'UTC'}),start,end,timezone:'UTC'};
+};
+app.get('/v1/reports/history',route(async q=>{
+  if(!can(q.ctx.role,'reports.export')&&!can(q.ctx.role,'reports.export_shared'))fail(403,'Your role cannot open reports.');
+  const users=await findMany('users',{'memberships.tenantId':q.ctx.tenantId});
+  const reports=await findMany('reports',tenantFilter(q),{sort:{generatedAt:-1}});
+  if(!can(q.ctx.role,'reports.export')){const packages=await findMany('packages',tenantFilter(q));const ids=new Set(packages.filter(p=>['shared','closed'].includes(p.status)&&p.auditorUserIds?.includes(q.ctx.user.id)).map(p=>p.id));return reports.filter(x=>x.reportKey==='evidence-index'&&ids.has(x.packageId)).map(x=>({...x,generatedByName:users.find(u=>u.id===x.generatedBy)?.name||x.generatedBy}));}
+  return reports.map(x=>({...x,generatedByName:users.find(u=>u.id===x.generatedBy)?.name||x.generatedBy}));
+},{listing:true}));
+app.post('/v1/reports/history',route(async q=>{
+  const b=q.body||{};
+  const general=can(q.ctx.role,'reports.export');
+  if(!general&&(!can(q.ctx.role,'reports.export_shared')||b.reportKey!=='evidence-index'||typeof b.packageId!=='string'||b.final!==false))fail(403,'Your role cannot export this report.');
+  if(typeof b.reportKey!=='string'||!['executive','framework','findings','remediation','exceptions','evidence-index','cis'].includes(b.reportKey)||typeof b.title!=='string'||!b.title.trim()||typeof b.period!=='string'||!['pdf','csv'].includes(b.format)||typeof b.fileName!=='string'||b.fileName.length>180||typeof b.final!=='boolean'||typeof b.sourceSnapshotId!=='string'||!/^[a-f0-9]{64}$/.test(b.sourceSnapshotId))fail(422,'Enter a valid report record.','invalid_report');
+  reportPeriod(b.period);
+  const filters=b.filters??{};
+  if(!filters||typeof filters!=='object'||Array.isArray(filters)||Object.keys(filters).some(key=>!['framework','packageId'].includes(key))||filters.framework!==(b.framework??undefined)||filters.packageId!==(b.packageId??undefined))fail(422,'Report filters must match the selected scope.','invalid_report');
+  if(b.final&&(!general||!can(q.ctx.role,'reports.finalize')))fail(403,'Only compliance managers and owners can issue final reports.');
+  const org=await findOne('organizations',{id:q.ctx.tenantId});
+  if(b.framework!==undefined&&(!Array.isArray(org?.frameworks)||!org.frameworks.includes(b.framework)))fail(422,'Choose a framework enabled for this organization.','invalid_framework');
+  if(b.packageId!==undefined){const pkg=await findOne('packages',scoped(q,{id:b.packageId}));if(!pkg)fail(404,'Package was not found.');if(!general&&(!['shared','closed'].includes(pkg.status)||!pkg.auditorUserIds?.includes(q.ctx.user.id)))fail(404,'Package was not found.');}
+  const report={id:await nextId('RPT'),tenantId:q.ctx.tenantId,reportKey:b.reportKey,title:b.title.trim(),period:b.period,format:b.format,generatedBy:q.ctx.user.id,generatedAt:now(),final:b.final,fileName:b.fileName,filters,sourceSnapshotId:b.sourceSnapshotId,...(b.framework?{framework:b.framework}:{}),...(b.packageId?{packageId:b.packageId}:{})};
+  await insert('reports',report);await audit(q,'report.generated',report.id,`Downloaded ${b.final?'final':'draft'} ${report.title} (${report.format.toUpperCase()}, ${report.period}).`);
+  await notify(q,[q.ctx.user.id],'report',`Report ${b.final?'issued':'downloaded'}`,`${report.title} (${report.format.toUpperCase()}, ${report.period}) is ready.`, '/reports');
+  return report;
+},{write:true,created:true}));
+app.get('/v1/reports/periods',route(async q=>{
+  if(!can(q.ctx.role,'reports.export'))fail(403,'Your role cannot open reports.');
+  const [findings,scans,exceptions,remediations,evidence,packages,reports]=await Promise.all([
+    findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q)),findMany('exceptions',tenantFilter(q)),
+    findMany('remediations',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findMany('reports',tenantFilter(q)),
+  ]);
+  const dates=[...findings.map(x=>x.firstSeen),...scans.map(x=>x.startedAt),...exceptions.map(x=>x.requestedAt),...remediations.map(x=>x.generatedAt),...evidence.map(x=>x.collectedAt),...packages.map(x=>x.periodStart),...reports.map(x=>`${x.period}-01T00:00:00Z`)];
+  const timestamps=dates.map(Date.parse).filter(Number.isFinite),current=new Date(),first=timestamps.length?new Date(Math.min(...timestamps)):current;
+  const cursor=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth(),1)),last=Date.UTC(current.getUTCFullYear(),current.getUTCMonth(),1),periods=[];
+  while(cursor.getTime()<=last){periods.push(`${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth()+1).padStart(2,'0')}`);cursor.setUTCMonth(cursor.getUTCMonth()+1);}
+  return periods.reverse();
+}));
+app.get('/v1/reports/data',route(async q=>{
+  if(!can(q.ctx.role,'reports.export')&&!can(q.ctx.role,'reports.export_shared'))fail(403,'Your role cannot open reports.');
+  const period=reportPeriod(q.query.period),auditorOnly=!can(q.ctx.role,'reports.export');
+  const [org,accounts,resources,findings,exceptions,remediations,evidence,packages,users,settings]=await Promise.all([
+    findOne('organizations',{id:q.ctx.tenantId}),findMany('accounts',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('findings',tenantFilter(q)),findMany('exceptions',tenantFilter(q)),findMany('remediations',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findOne('settings',{tenantId:q.ctx.tenantId})]);
+  if(!org)fail(404,'Organization was not found.');
+  const shared=packages.filter(p=>['shared','closed'].includes(p.status)&&p.auditorUserIds?.includes(q.ctx.user.id));
+  const visiblePackages=auditorOnly?shared:packages;
+  const approved=(e,v)=>v?.status==='approved';
+  const packageControls=p=>CONTROLS.filter(c=>c.framework===p.framework&&!(p.excludedControlIds||[]).includes(c.id));
+  const withinPackage=(e,p)=>Date.parse(e.periodStart)<=Date.parse(p.periodEnd)+86400000-1&&Date.parse(e.periodEnd)>=Date.parse(p.periodStart);
+  const packageRows=visiblePackages.map(p=>{const pinnedSnapshot=['shared','closed'].includes(p.status);const controls=packageControls(p).map(c=>{const items=evidence.flatMap(e=>{
+    if(e.tenantId!==q.ctx.tenantId||!e.controlIds?.includes(c.id)||e.kind==='scan_export'||e.packageId&&e.packageId!==p.id||!withinPackage(e,p))return [];
+    const versions=pinnedSnapshot?(e.versions||[]).filter(v=>p.evidenceVersions?.some(ref=>ref.id===e.id&&ref.version===v.version)):[e.versions?.at(-1)].filter(Boolean);
+    return versions.filter(v=>approved(e,v)).map(v=>({id:e.id,title:e.title,collectedAt:e.collectedAt,sha256:v.sha256||e.sha256,kind:e.kind}));
+  });const fresh=items.some(e=>Date.now()-Date.parse(e.collectedAt)<=(e.kind==='manual'?(settings?.manualFreshnessDays||365):(settings?.automatedFreshnessDays||30))*86400000);return {ref:c.ref,title:c.title,state:fresh?'current':items.length?'stale':'missing',acknowledged:Boolean(p.gapNotes?.[c.id]),items};});const covered=controls.filter(c=>c.state==='current').length;const output={...p,readiness:{pct:controls.length?Math.round(covered/controls.length*100):0,total:controls.length,covered,gaps:controls.length-covered},controls};if(auditorOnly){delete output.evidenceVersions;delete output.gapNotes;delete output.auditorUserIds;}return output;});
+  if(auditorOnly){const dataset={tenant:{id:org.id,name:org.name},period,auditorOnly:true,summary:null,frameworks:[],openFindings:[],resolvedInPeriod:[],remediations:[],exceptions:[],packages:packageRows};return {...dataset,sourceSnapshotId:reportSnapshotId(dataset),generatedAt:now()};}
+  const accountMap=new Map(accounts.map(a=>[a.id,a])),resourceMap=new Map(resources.map(x=>[x.id,x]));
+  const openAt=at=>findings.filter(f=>Date.parse(f.firstSeen)<=at&&(!f.resolvedAt||Date.parse(f.resolvedAt)>at)&&!activeException(f,exceptions,at)&&!(f.status==='risk_accepted'&&!exceptions.some(e=>e.findingIds?.includes(f.id)&&['approved','expired'].includes(e.status))));
+  const makeFinding=f=>{const a=accountMap.get(f.accountId),c=CHECKS.find(x=>x.id===f.checkId);return {...f,checkTitle:c?.title||f.checkId,provider:a?.provider||c?.provider,accountName:a?.name||f.accountId,resourceName:resourceMap.get(f.resourceId)?.name||f.resourceId,assigneeName:users.find(u=>u.id===f.assigneeId)?.name,due:new Date(Date.parse(f.dueOverride||f.firstSeen)+(f.dueOverride?0:(settings?.sla?.[f.severity]||90)*86400000)).toISOString()};};
+  const openFindings=openAt(period.end).map(makeFinding),resolvedInPeriod=findings.filter(f=>f.resolvedAt&&Date.parse(f.resolvedAt)>=period.start&&Date.parse(f.resolvedAt)<=period.end).map(makeFinding);
+  const severity={critical:0,high:0,medium:0,low:0};for(const f of openFindings)if(severity[f.severity]!==undefined)severity[f.severity]++;
+  const [scanResults,scans]=await Promise.all([findMany('scanResults',tenantFilter(q)),findMany('scans',tenantFilter(q))]);
+  const latestResult=(accountId,checkId,at)=>scanResults.filter(x=>x.accountId===accountId&&x.checkId===checkId&&Date.parse(x.evaluatedAt||0)<=at&&scans.some(s=>s.id===x.scanId&&['completed','partial'].includes(s.status)&&Date.parse(s.finishedAt||s.startedAt)<=at)).sort((a,b)=>Date.parse(b.evaluatedAt||0)-Date.parse(a.evaluatedAt||0))[0];
+  const scores=(org.frameworks||[]).map(framework=>{
+    const controls=CONTROLS.filter(c=>c.framework===framework);let passing=0,failing=0,partial=0,manual=0;
+    const rows=controls.map(c=>{
+      const checks=c.checkIds.map(id=>CHECKS.find(x=>x.id===id)).filter(x=>x&&accounts.some(a=>a.provider===x.provider));
+      if(!checks.length){manual++;return {ref:c.ref,title:c.title,domain:c.domain,status:'manual',ratio:null,open:0,pending:0,excluded:0};}
+      const counts=assessmentCounts(checks.flatMap(ch=>accounts.filter(a=>a.provider===ch.provider).map(account=>latestResult(account.id,ch.id,period.end)?.status)));
+      const {passed,failed,pending,excluded}=counts,ratio=assessmentScore(counts)===null?null:assessmentScore(counts)/100,status=passed+failed===0?'not_assessed':failed===0?'passing':passed===0?'failing':'partial';
+      if(status==='passing')passing++;else if(status==='failing')failing++;else if(status==='partial')partial++;
+      return {ref:c.ref,title:c.title,domain:c.domain,status,ratio,open:openFindings.filter(f=>c.checkIds.includes(f.checkId)).length,pending,excluded};
+    });
+    const checkIds=new Set(controls.flatMap(c=>c.checkIds||[]));
+    const total=assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestResult(account.id,id,period.end)?.status)));
+    return {framework:{key:framework,name:FRAMEWORKS.find(f=>f.key===framework)?.name||framework,shortName:framework,version:''},score:{...total,score:assessmentScore(total),passing,partial,failing,manual},controls:rows};
+  });
+  const scoreAt=(framework,at)=>{
+    const checkIds=new Set(CONTROLS.filter(c=>c.framework===framework).flatMap(c=>c.checkIds||[]));
+    return assessmentScore(assessmentCounts([...checkIds].flatMap(id=>accounts.filter(account=>CHECKS.some(c=>c.id===id&&c.provider===account.provider)).map(account=>latestResult(account.id,id,at)?.status))));
+  };
+  const current=evidence.filter(e=>e.versions?.at(-1)?.status==='approved'&&e.kind!=='scan_export'&&Date.parse(e.collectedAt)<=period.end);
+  const cover=CONTROLS.filter(c=>(org.frameworks||[]).includes(c.framework));const covered=cover.filter(c=>current.some(e=>e.controlIds?.includes(c.id)&&period.end-Date.parse(e.collectedAt)<=(e.kind==='manual'?(settings?.manualFreshnessDays||365):(settings?.automatedFreshnessDays||30))*86400000)).length;
+  const resolved=resolvedInPeriod,mttr=resolved.length?Math.round(resolved.reduce((s,f)=>s+Math.max(0,Date.parse(f.resolvedAt)-Date.parse(f.firstSeen))/86400000,0)/resolved.length*10)/10:null;
+  const summary={scores:scores.map(x=>({framework:x.framework.key,score:x.score.score,prev:scoreAt(x.framework.key,period.start-1),passed:x.score.passed,failed:x.score.failed,pending:x.score.pending,excluded:x.score.excluded,passing:x.score.passing,partial:x.score.partial,failing:x.score.failing,manual:x.score.manual})),open:openFindings.length,overdue:openFindings.filter(f=>Date.parse(f.due)<period.end).length,mttr,coverage:{pct:cover.length?Math.round(covered/cover.length*100):0,current:covered,total:cover.length},severity,hoursSaved:0};
+  const dataset={tenant:{id:org.id,name:org.name},period,auditorOnly:false,summary,frameworks:scores,openFindings,resolvedInPeriod,remediations:remediations.filter(x=>Date.parse(x.generatedAt)>=period.start&&Date.parse(x.generatedAt)<=period.end).map(x=>({...x,generatedByName:users.find(u=>u.id===x.generatedBy)?.name||x.generatedBy})),exceptions:exceptions.filter(e=>Date.parse(e.requestedAt)<=period.end).map(e=>({...e,requesterName:users.find(u=>u.id===e.requesterId)?.name||e.requesterId,approverName:users.find(u=>u.id===e.approverId)?.name||''})),packages:packageRows};
+  return {...dataset,sourceSnapshotId:reportSnapshotId(dataset),generatedAt:now()};
+}));
 app.post('/v1/workspace/reset',(_q,r)=>err(r,409,'reset_requires_seed_command','Use the reviewed explicit seed workflow; the API does not reset shared demo data.'));
 app.use((error,_q,r,_next)=>{if(error.type==='entity.too.large')return err(r,413,'too_large','File or request too large.');if(error.type==='entity.parse.failed')return err(r,400,'invalid_json','Invalid JSON.');console.error(error);err(r,500,'internal_error','Unexpected server error.');});
 

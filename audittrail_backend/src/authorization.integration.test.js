@@ -47,8 +47,8 @@ const fixture={
   ],
   scanResults:[],exceptions:[{id:'EXC-approved',tenantId,findingIds:['FND-owned'],status:'approved',expiresAt:new Date(Date.now()+86400000).toISOString()}],
   remediations:[{id:'REM-assigned',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'},{id:'REM-cloud',tenantId,checkId:check.id,findingIds:['FND-assigned'],status:'generated'}],
-  evidence:[{id:'EVD-shared',tenantId,controlIds:[control.id],title:'Approved sample',kind:'manual',periodStart:'2026-01-01',periodEnd:'2026-12-31',versions:[{version:1,status:'approved'}]},{id:'EVD-cloud',tenantId,controlIds:[control.id],title:'Team member sample',kind:'manual',collectorId:'USR-cloud',versions:[{status:'submitted'}]}],
-  packages:[{id:'AUD-shared',tenantId,framework:'SOC2',periodStart:'2026-01-01',periodEnd:'2026-12-31',evidenceVersions:[{id:'EVD-shared',version:1}],status:'shared',auditorUserIds:['USR-auditor']}],
+  evidence:[{id:'EVD-shared',tenantId,controlIds:[control.id],title:'Approved sample',kind:'manual',collectedAt:new Date().toISOString(),periodStart:'2026-01-01',periodEnd:'2026-12-31',versions:[{version:1,status:'approved'}]},{id:'EVD-outside',tenantId,controlIds:[control.id],title:'Outside package period',kind:'manual',periodStart:'2020-01-01',periodEnd:'2020-12-31',versions:[{version:1,status:'approved'}]},{id:'EVD-cloud',tenantId,controlIds:[control.id],title:'Team member sample',kind:'manual',collectorId:'USR-cloud',versions:[{status:'submitted'}]}],
+  packages:[{id:'AUD-shared',tenantId,framework:'SOC2',periodStart:'2024-01-01',periodEnd:'2026-12-31',evidenceVersions:[{id:'EVD-shared',version:1}],status:'shared',auditorUserIds:['USR-auditor']}],
   settings:[{tenantId,sla:{critical:7,high:30,medium:90,low:180}}],auditEvents:[],rateLimits:[],sessions:[],
 };
 
@@ -401,4 +401,61 @@ test('evidence rejection, resubmission, approval and package sharing restrict do
   fixture.evidence.find(e=>e.id===id).collectedAt='2020-01-01T00:00:00.000Z';
   assert.equal((await post(reviewer,url+'/share',{auditorUserIds:[]})).status,200);
   assert.equal((await request(auditor,path+'2/file')).status,404);
+});
+test('report data and history are tenant-scoped, validated and persisted with authorization',async()=>{
+  const owner=await signIn('owner'),security=await signIn('security_engineer'),viewer=await signIn('viewer'),auditor=await signIn('auditor');
+  const data=await request(owner,'/v1/reports/data?period=2026-12');
+  assert.equal(data.status,200);
+  assert.equal(data.body.data.period.key,'2026-12');
+  assert.equal(data.body.data.period.timezone,'UTC');
+  assert.match(data.body.data.sourceSnapshotId,/^[a-f0-9]{64}$/);
+  const periods=await request(owner,'/v1/reports/periods');
+  assert.equal(periods.status,200);
+  assert.ok(periods.body.data.includes('2024-01'));
+  assert.equal(periods.body.data[0],new Date().toISOString().slice(0,7));
+  assert.equal((await request(auditor,'/v1/reports/periods')).status,403);
+  const dashboard=await request(owner,'/v1/dashboard?period=2026-12');
+  assert.equal(dashboard.status,200);
+  assert.equal(data.body.data.summary.open,dashboard.body.data.open);
+  assert.deepEqual(data.body.data.summary.severity,dashboard.body.data.severity);
+  assert.equal(data.body.data.summary.overdue,dashboard.body.data.overdue);
+  assert.deepEqual(data.body.data.summary.scores.map(({framework,score,prev})=>({framework,score,prev})),dashboard.body.data.scores.map(({framework,score,prev})=>({framework,score,prev})));
+  const reportScore=data.body.data.frameworks[0].score;
+  assert.equal(reportScore.score,reportScore.passed+reportScore.failed?Math.round(reportScore.passed/(reportScore.passed+reportScore.failed)*1000)/10:null);
+  assert.ok(reportScore.pending>=0);
+  assert.ok(reportScore.excluded>=0);
+  assert.equal(data.body.data.openFindings.every(row=>row.id!=='FND-foreign'),true);
+  const packageEvidence=data.body.data.packages[0].controls.find(row=>row.ref===control.ref).items.map(item=>item.id);
+  assert.deepEqual(packageEvidence,['EVD-shared']);
+  assert.equal(data.body.data.packages[0].readiness.covered,1);
+  assert.ok(data.body.data.frameworks[0].score.score===null||(data.body.data.frameworks[0].score.score>=0&&data.body.data.frameworks[0].score.score<=100));
+  assert.ok(data.body.data.frameworks[0].controls.every(row=>['passing','partial','failing','not_assessed','manual'].includes(row.status)));
+  assert.equal((await request(owner,'/v1/dashboard?period=2026-13')).status,422);
+  assert.equal((await request(owner,'/v1/reports/data?period=2027-01')).status,422);
+  assert.equal((await request(viewer,'/v1/reports/data?period=2026-12')).status,403);
+  const historyInput={reportKey:'executive',title:'Executive summary',period:'2026-12',format:'csv',final:false,fileName:'role-test.csv',sourceSnapshotId:data.body.data.sourceSnapshotId,filters:{}};
+  assert.equal((await request(security,'/v1/reports/history',{method:'POST',body:historyInput})).status,201);
+  assert.equal((await request(security,'/v1/reports/history',{method:'POST',body:{...historyInput,final:true}})).status,403);
+  assert.equal((await request(viewer,'/v1/reports/history')).status,403);
+  assert.deepEqual((await request(auditor,'/v1/reports/history')).body.data,[]);
+  assert.equal((await request(auditor,'/v1/reports/history',{method:'POST',body:{reportKey:'executive',title:'Denied general',period:'2026-12',format:'csv',final:false,fileName:'denied.csv'}})).status,403);
+  assert.equal((await request(auditor,'/v1/reports/history',{method:'POST',body:{reportKey:'evidence-index',title:'Shared package index',period:'2026-12',format:'csv',final:false,fileName:'shared.csv',packageId:'AUD-shared',sourceSnapshotId:'b'.repeat(64),filters:{packageId:'AUD-shared'}}})).status,201);
+  const auditorHistory=await request(auditor,'/v1/reports/history');
+  assert.equal(auditorHistory.body.data.length,1);
+  assert.equal(auditorHistory.body.data[0].packageId,'AUD-shared');
+  const history=await request(owner,'/v1/reports/history');
+  assert.equal(history.status,200);
+  const savedReport=history.body.data.find(x=>x.fileName==='role-test.csv');
+  assert.ok(savedReport);
+  assert.equal(savedReport.sourceSnapshotId,data.body.data.sourceSnapshotId);
+  assert.deepEqual(savedReport.filters,{});
+  assert.equal(fixture.auditEvents.some(e=>e.action==='report.generated'&&e.entity===savedReport.id),true);
+  assert.equal(fixture.notifications.some(n=>n.userId==='USR-security'&&n.kind==='report'&&n.href==='/reports'),true);
+  const auditorData=await request(auditor,'/v1/reports/data?period=2026-12');
+  assert.equal(auditorData.status,200);
+  assert.equal(auditorData.body.data.summary,null);
+  assert.deepEqual(auditorData.body.data.openFindings,[]);
+  assert.deepEqual(auditorData.body.data.packages.map(p=>p.id),['AUD-shared']);
+  assert.equal('evidenceVersions' in auditorData.body.data.packages[0],false);
+  assert.deepEqual(auditorData.body.data.packages[0].controls.find(row=>row.ref===control.ref).items.map(item=>item.id),['EVD-shared']);
 });

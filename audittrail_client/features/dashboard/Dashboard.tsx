@@ -44,7 +44,7 @@ export function DashboardPage() {
         <div className="flex flex-col gap-5">
           <Stagger className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {d.scores.map((s) => (
-              <StaggerItem key={s.framework}><Kpi href={`/frameworks/${s.framework}`} icon="control" label={`${FW_LABEL[s.framework]} score`} value={s.score} decimals={1} suffix="%" delta={s.score !== null && s.prev !== null ? Math.round((s.score - s.prev) * 10) / 10 : null} deltaUnit=" pts" good="up" sub={`vs ${new Date(d.period.start - 1).toLocaleString("en-US", { month: "short" })}`} /></StaggerItem>
+              <StaggerItem key={s.framework}><Kpi href={`/frameworks/${s.framework}`} icon="control" label={`${FW_LABEL[s.framework]} score`} value={s.score} decimals={1} suffix="%" delta={s.score !== null && s.prev !== null ? Math.round((s.score - s.prev) * 10) / 10 : null} deltaUnit=" pts" good="up" sub={`${s.passed} passed · ${s.failed} failed · ${s.pending} pending · ${s.excluded} excluded`} /></StaggerItem>
             ))}
             <StaggerItem><Kpi href="/findings?status=open" icon="finding" label="Open findings" value={d.open} sub={`${d.severity.critical} critical · ${d.severity.high} high`} /></StaggerItem>
             <StaggerItem><Kpi href="/findings?overdue=1" icon="severity" label="Overdue findings" value={d.overdue} delta={d.overdue - d.overduePrev} good="down" sub="past SLA due date" /></StaggerItem>
@@ -99,7 +99,7 @@ export function DashboardPage() {
                   <caption className="sr-only">Top failing checks</caption>
                   <thead><tr>{["Check", "Provider", "Severity", "Resources", "Controls"].map((h, i) => <th key={h} scope="col" className={cx("border-b border-line bg-canvas px-4 py-2 text-[12px] font-semibold uppercase tracking-wide text-ink-500", i === 3 ? "text-right" : "text-left")}>{h}</th>)}</tr></thead>
                   <tbody>
-                    {d.top.length === 0 && <tr><td colSpan={5} className="px-4 py-8 text-center text-ink-500">Every enabled check is passing.</td></tr>}
+                    {d.top.length === 0 && <tr><td colSpan={5} className="px-4 py-8 text-center text-ink-500">{d.scores.every((score) => score.passed + score.failed === 0) ? "No checks were assessed in this period." : "Every enabled check is passing."}</td></tr>}
                     {d.top.map((t) => (
                       <tr key={t.check.id} className="hover:bg-brand-50/60">
                         <td className="border-b border-line px-4 py-2.5"><Link href={`/checks/${t.check.id}`} className="block text-ink-900 no-underline hover:underline"><span className="block font-mono text-[12px] text-ink-500">{t.check.id}</span>{t.check.title}</Link></td>

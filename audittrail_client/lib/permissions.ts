@@ -30,12 +30,12 @@ export function canOn(role: Role | undefined, action: "scans.run" | "findings.st
 }
 
 export const ROLE_LABEL: Record<Role, string> = {
-  owner: "Owner",
-  compliance_manager: "Compliance Manager",
-  security_engineer: "Security Engineer",
-  cloud_engineer: "Cloud Engineer",
+  owner: "Administrator",
+  compliance_manager: "Compliance manager",
+  security_engineer: "Security engineer",
+  cloud_engineer: "Team member",
   auditor: "Auditor",
-  viewer: "Viewer",
+  viewer: "Team member",
 };
 export const ROLE_DESC: Record<Role, string> = {
   owner: "Full access, including users, settings and workspace data.",
