@@ -290,6 +290,10 @@ export interface GeneratedReport {
   generatedAt: string;
   final: boolean;
   fileName: string;
+  filters?: { framework?: FrameworkKey; packageId?: string };
+  sourceSnapshotId?: string;
+  framework?: FrameworkKey;
+  packageId?: string;
 }
 
 export interface Session {

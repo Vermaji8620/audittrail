@@ -474,7 +474,7 @@ export const packagesApi = {
 
 // ---------------------------------------------------------------- dashboard, activity, notifications, reports
 interface DashboardPayload {
-  scores: { framework: FrameworkKey; score: number | null; prev: number | null }[];
+  scores: { framework: FrameworkKey; score: number | null; prev: number | null; passed: number; failed: number; pending: number; excluded: number }[];
   open: number;
   severity: Record<import("@/types").Severity, number>;
   overdue: number;
@@ -507,42 +507,14 @@ export const notificationsApi = {
 };
 
 export const reportsApi = {
+  /** GET /v1/reports/periods — tenant-scoped historical months with source data */
+  periods: () => httpRequest<ApiList<string>>("GET", "/v1/reports/periods"),
   /** GET /v1/reports/history */
-  history: () => request("GET", "/v1/reports/history", () => {
-    const c = ctx();
-    if (!can(c.role, "reports.export") && !can(c.role, "reports.export_shared")) throw new HttpError(403, "forbidden", "Your role can't open reports.");
-    return list(c.db.reports.filter((r) => r.tenantId === c.tenantId && (can(c.role, "reports.export") || r.generatedBy === c.user.id)).slice().reverse().map((r) => ({ ...r, generatedByName: userName(c.db, r.generatedBy) })));
-  }),
+  history: () => httpRequest<ApiList<GeneratedReport & { generatedByName: string }>>("GET", "/v1/reports/history"),
   /** POST /v1/reports/history — records a file the client has just generated */
-  record: (input: Omit<GeneratedReport, "id" | "tenantId" | "generatedBy" | "generatedAt">) => request("POST", "/v1/reports/history", () => {
-    const c = ctx();
-    if (!can(c.role, "reports.export") && !can(c.role, "reports.export_shared")) throw new HttpError(403, "forbidden", "Your role can't export reports.");
-    if (input.final && !can(c.role, "reports.finalize")) throw new HttpError(403, "forbidden", "Only compliance managers and owners can issue final reports.");
-    commit((d) => { d.reports.push({ ...input, id: nextId("RPT"), tenantId: c.tenantId, generatedBy: c.user.id, generatedAt: now() }); },
-      { tenantId: c.tenantId, actorId: c.user.id, action: "report.generated", entity: input.reportKey, summary: `Downloaded ${input.final ? "final" : "draft"} ${input.title} (${input.format.toUpperCase()}, ${input.period}).` });
-    return item({ ok: true });
-  }),
+  record: (input: Omit<GeneratedReport, "id" | "tenantId" | "generatedBy" | "generatedAt">) => httpRequest<ApiItem<{ ok: true }>>("POST", "/v1/reports/history", input),
   /** GET /v1/reports/data — the dataset each report renders */
-  data: (periodKey: string) => request("GET", "/v1/reports/data", () => {
-    const c = ctx();
-    if (!can(c.role, "reports.export") && !can(c.role, "reports.export_shared")) throw new HttpError(403, "forbidden", "Your role can't open reports.");
-    const p = E.monthPeriod(periodKey);
-    const t = c.db.tenants.find((x) => x.id === c.tenantId)!;
-    const sla = E.settingsFor(c.db, c.tenantId).sla;
-    const ex = E.exceptionIndex(c.db);
-    const auditorOnly = !can(c.role, "reports.export");
-    const pkgs = c.db.packages.filter((x) => x.tenantId === c.tenantId && canSeePackage(c, x));
-    return item({
-      tenant: t, period: p, generatedAt: now(), auditorOnly,
-      summary: auditorOnly ? null : E.dashboardSummary(c.db, c.tenantId, p),
-      frameworks: auditorOnly ? [] : t.frameworks.map((fw) => ({ framework: c.db.frameworks.find((f) => f.key === fw)!, score: E.frameworkScore(c.db, c.tenantId, fw, p.end), controls: E.evaluateControls(c.db, c.tenantId, fw, p.end).map((e) => ({ ref: e.control.ref, title: e.control.title, domain: e.control.domain, status: e.status, open: e.open.length, ratio: e.ratio })) })),
-      openFindings: auditorOnly ? [] : E.openFindingsAt(c.db, c.tenantId, p.end).map((f) => findingRow(c.db, f, sla, ex)),
-      remediations: auditorOnly ? [] : c.db.remediations.filter((r) => r.tenantId === c.tenantId && Date.parse(r.generatedAt) <= p.end).map((r) => ({ ...r, generatedByName: userName(c.db, r.generatedBy) })),
-      resolvedInPeriod: auditorOnly ? [] : c.db.findings.filter((f) => f.tenantId === c.tenantId && f.resolvedAt && Date.parse(f.resolvedAt) >= p.start && Date.parse(f.resolvedAt) <= p.end).map((f) => findingRow(c.db, f, sla, ex)),
-      exceptions: auditorOnly ? [] : c.db.exceptions.filter((e) => e.tenantId === c.tenantId).map((e) => ({ ...e, checkTitle: c.db.checks.find((x) => x.id === e.checkId)?.title ?? e.checkId, requesterName: userName(c.db, e.requesterId), approverName: e.approverId ? userName(c.db, e.approverId) : "" })),
-      packages: pkgs.map((pk) => ({ ...pk, readiness: E.packageReadiness(c.db, pk), controls: E.packageControls(c.db, pk).map((pc) => ({ ref: pc.control.ref, title: pc.control.title, state: pc.state, acknowledged: pc.acknowledged, items: pc.items.map((e) => ({ id: e.id, title: e.title, collectedAt: e.collectedAt, sha256: e.sha256, kind: e.kind })) })) })),
-    });
-  }),
+  data: (periodKey: string) => httpRequest<ApiItem<any>>("GET", `/v1/reports/data?period=${encodeURIComponent(periodKey)}`),
 };
 
 // ---------------------------------------------------------------- users & settings

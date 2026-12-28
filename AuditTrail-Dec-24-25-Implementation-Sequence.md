@@ -234,3 +234,18 @@ Verify that Viewer cannot open Reports, obtain report data or history, record an
 - Direct API organization checks: **passed for the organizations tested**.
 - Notification repeat behavior: **passed**.
 - Report-completion notification: **pending**. Verify after the later report-history implementation is available.
+
+## Friday implementation update — 25 December
+
+- Added tenant-scoped report data and history API routes. Report generation records the authenticated actor, timestamp, period, format, draft/final state and selected framework or package. History writes create an audit event and notify the report generator in-app.
+- Connected the report client to the backend routes. Report history failures are shown separately after the already-generated file is saved.
+- Added historical cutoff handling in report data and changed dashboard/report framework scores to use the latest observed scan results: `100 × passed / (passed + failed)`. Pending, excluded and unassessed results are omitted from the denominator; an empty eligible set returns no score.
+- Read-only `audittrail_dev` inventory found scan and finding history starts in 2025 for all three organizations. There are package audit periods reaching into 2024, but no 2024 scan or finding records. Historical coverage therefore has a real source-data gap; do not present absent records as zero activity without labeling the gap.
+- Backend build and client typecheck passed. Backend isolated suite passed 17/17, including report authorization, validation, tenant scope, history persistence and auditor restriction checks.
+- Still pending: record-level reconciliation across all months and source relationships; historical period selector and filter propagation; full shared calculation path beyond dashboard and reports; all template and export-content checks; drill-down verification; and dry-run validation of the safe replay runbook. Report completion notification is implemented with report history but still needs an end-to-end UI check.
+
+### Local verification follow-up
+
+- Shared result scoring now drives dashboard and report calculations. Integration/unit checks cover the score denominator, 90% → 95% example, pending/excluded counts, and invalid dashboard periods. Backend suite: 19/19 passed. Client typecheck and production build passed.
+- This does not complete the localhost UI verification. The browser connector explicitly reports “Local browser access is unavailable for this chat.” A direct `GET http://localhost:4000/health` also timed out while the existing client/backend ports were occupied. No authenticated localhost UI or API session was available to inspect.
+- Still unverified: full source-record reconciliation and dashboard/report drill-down matching, visible filter behavior across templates, opening and comparing generated PDF/CSV files, a dry-run of the safe replay procedure, and report history notification behavior in the local UI. No shared database records were created by this verification pass.
