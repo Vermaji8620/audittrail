@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { atomic, findMany, findOne, insert, nextId, update, updateMany } from './repositories.js';
 import { can, canOn } from './permissions.js';
-import { CHECKS } from './catalog.js';
+import { CHECKS, matchesResource } from './catalog.js';
 
 export const now = () => new Date().toISOString();
 export const scope = (q, fields = {}) => ({...fields, tenantId:q.ctx.tenantId});
@@ -159,20 +159,29 @@ async function decideException(q) {
 export function simulatedResult(account,resourceId,rule,defaultValue) {
   return account.resourceOverrides?.[resourceId]?.[rule.id]??account.checkOverrides?.[rule.id]??defaultValue;
 }
+async function remediationTargets(q,account,check,findings) {
+  const targets=[];
+  for(const finding of findings){
+    const resource=await findOne('resources',scope(q,{id:finding.resourceId,accountId:account.id}));
+    if(!resource)fail(404,'Resource was not found.');
+    if(!matchesResource(check,account,resource)){
+      fail(409,check.id+' requires '+check.resourceType+'. Check the resource linked to '+finding.id+'.','resource_type_mismatch');
+    }
+    const current=simulatedResult(account,resource.id,check,'failed');
+    targets.push(resource.name+' ('+resource.id+') '+current+' → passed');
+  }
+  return targets;
+}
 async function preview(q,create=false) {
   const {findingIds,checkId,format='terraform',previewHash}=q.body||{};
   const fs=await selected(q,findingIds,'remediation.generate');
   const check=CHECKS.find(c=>c.id===checkId);
-  if(!check?.remediation||fs.some(f=>f.checkId!==checkId||f.accountId!==fs[0].accountId)) fail(422,'Choose one check and account.');
+  if(!check||fs.some(f=>f.checkId!==checkId||f.accountId!==fs[0].accountId)) fail(422,'Choose one check and account.');
+  if(!check.remediation)fail(422,'This check does not support automated remediation.');
   if(!['terraform',({aws:'aws_cli',azure:'az_cli',gcp:'gcloud'})[check.provider]].includes(format)) fail(422,'Choose a format for this provider.');
   const account=await findOne('accounts',scope(q,{id:fs[0].accountId}));
   if(account.provider!==check.provider||account.status==='disconnected'||fs.some(f=>!['open','in_progress'].includes(f.status))) fail(409,'These findings are unavailable for remediation.');
-  const targets=[];
-  for(const f of fs) {
-    const resource=await findOne('resources',scope(q,{id:f.resourceId,accountId:account.id}));
-    if(!resource) fail(404,'Resource was not found.');
-    targets.push(resource.name+' ('+resource.id+') '+simulatedResult(account,f.resourceId,check,'failed')+' → passed');
-  }
+  const targets=await remediationTargets(q,account,check,fs);
   const script=['# Simulated '+format+' change for '+account.name,'# '+check.title,...targets,'# Rescan to verify the simulated change.'].join('\n');
   const hash=createHash('sha256').update(JSON.stringify([script,fs.map(f=>[f.id,f.status,f.assigneeId,f.lastSeen,f.remediationId])])).digest('hex');
   if(!create) return {script,checkId,format,previewHash:hash};
@@ -189,13 +198,15 @@ async function apply(q) {
   const fs=await selected(q,rem.findingIds,'remediation.apply');
   if(rem.status!=='generated'||fs.some(f=>f.checkId!==rem.checkId||f.accountId!==fs[0].accountId||!['open','in_progress'].includes(f.status)||f.remediationId&&f.remediationId!==rem.id)) fail(409,'The remediation is no longer applicable.');
   const account=await findOne('accounts',scope(q,{id:fs[0].accountId}));
-  if(!CHECKS.some(c=>c.id===rem.checkId&&c.provider===account.provider&&c.remediation))fail(409,'The check is no longer available.');
+  const check=CHECKS.find(c=>c.id===rem.checkId&&c.provider===account.provider&&c.remediation);
+  if(!check)fail(409,'The check is no longer available.');
   if(account.status==='disconnected') fail(409,'Reconnect this account first.');
+  const targets=await remediationTargets(q,account,check,fs);
+  if(!Array.isArray(rem.targets)||rem.targets.length!==targets.length||targets.some((target,i)=>target!==rem.targets[i])){
+    fail(409,'The remediation targets changed or are missing. Generate a new preview.');
+  }
   const resourceOverrides=structuredClone(account.resourceOverrides||{});
   for(const f of fs) {
-    if(!await findOne('resources',scope(q,{id:f.resourceId,accountId:account.id}))) fail(404,'Resource was not found.');
-    const current=simulatedResult(account,f.resourceId,{id:rem.checkId},'failed');
-    if(rem.targets&&!rem.targets.some(t=>t.endsWith('('+f.resourceId+') '+current+' → passed')))fail(409,'The simulated configuration changed. Generate a new preview.');
     resourceOverrides[f.resourceId]={...resourceOverrides[f.resourceId],[rem.checkId]:'passed'};
     await changeFinding(q,f,{status:'remediation_applied',remediationId:rem.id},'remediation',rem.id+' applied. A rescan is required.');
   }

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTestRepositoryAdapter } from './repositories.js';
 import { CHECKS,CONTROLS } from './catalog.js';
+import { createSeedState } from './store.js';
+import { resultStatusAt } from './scoring.js';
 
 process.env.NODE_ENV='test';
 process.env.RATE_LIMIT_SECRET='isolated-role-matrix-test';
@@ -29,9 +31,9 @@ const fixture={
     {id:'ACC-foreign',tenantId:'ORG-FOREIGN',ownerId:'USR-owner',status:'connected',provider:check.provider,name:'Foreign organization account'},
   ],
   resources:[
-    {id:'RES-owned',tenantId,accountId:'ACC-owned',name:'Owned resource'},
-    {id:'RES-assigned',tenantId,accountId:'ACC-assigned',name:'Assigned resource'},
-    {id:'RES-hidden',tenantId,accountId:'ACC-hidden',name:'Hidden resource'},
+    {id:'RES-owned',tenantId,type:check.resourceType,accountId:'ACC-owned',name:'Owned resource'},
+    {id:'RES-assigned',tenantId,type:check.resourceType,accountId:'ACC-assigned',name:'Assigned resource'},
+    {id:'RES-hidden',tenantId,type:check.resourceType,accountId:'ACC-hidden',name:'Hidden resource'},
   ],
   findings:[
     {id:'FND-owned',tenantId,accountId:'ACC-owned',resourceId:'RES-owned',checkId:check.id,assigneeId:'USR-owner',status:'open',severity:'low',firstSeen:new Date().toISOString(),history:[]},
@@ -337,15 +339,98 @@ test('finding edits, exception decisions, audit history and notifications are sc
   assert.ok((await request(owner,'/v1/audit-log?entity='+id)).body.data.length>=5);
   assert.equal((await request(cloud,'/v1/audit-log')).status,403);
 });
+test('demo resources match every finding and scan result across providers',()=>{
+  const {resources,findings,scanResults}=createSeedState();
+  for(const row of [...findings,...scanResults]){
+    const resource=resources.find(r=>r.id===row.resourceId);
+    assert.equal(resource.accountId,row.accountId);
+    assert.equal(resource.tenantId,row.tenantId);
+    assert.equal(resource.type,CHECKS.find(c=>c.id===row.checkId).resourceType);
+  }
+});
+
+test('mixed inventory limits scan targets and rejects mismatched remediation at every stage',async()=>{
+  const owner=await signIn('owner');
+  const accountId='ACC-resource-test',checkId='AT-GCP-LOG-001';
+  const account={id:accountId,tenantId,provider:'gcp',status:'connected',ownerId:'USR-owner',
+    name:'Mixed inventory',configurations:{auditLogging:false},resourceOverrides:{'RES-pass':{[checkId]:'passed'}}};
+  fixture.accounts.push(account);
+  const resource=(id,type)=>({id,type,tenantId,accountId,name:id});
+  fixture.resources.push(resource('RES-bucket','Cloud Storage bucket'),resource('RES-pass','Project'),resource('RES-fail','Project'));
+  const post=(path,body={})=>request(owner,'/v1/'+path,{method:'POST',body});
+  const scan=async()=>(await post('accounts/'+accountId+'/scans')).body.data;
+  const baseline=await scan();
+  assert.equal(baseline.resourcesEvaluated,2);
+  assert.equal(baseline.resultSummary.failed,1);
+  const results=fixture.scanResults.filter(x=>x.scanId===baseline.id);
+  assert.deepEqual(results.map(x=>x.resourceId),['RES-pass','RES-fail']);
+  assert.equal(resultStatusAt([baseline],results)(accountId,checkId,Date.now()),'failed');
+  const finding=fixture.findings.find(f=>f.accountId===accountId);
+  assert.equal(finding.resourceId,'RES-fail');
+  const input={checkId,findingIds:[finding.id]};
+  const generated=await post('remediations',input);
+  assert.equal(generated.status,201);
+  fixture.resources.find(r=>r.id==='RES-fail').type='Cloud Storage bucket';
+  for(const path of ['remediations/preview','remediations','remediations/'+generated.body.data.id+'/applied']){
+    const response=await post(path,input);
+    assert.equal(response.status,409);
+    assert.equal(response.body.code,'resource_type_mismatch');
+  }
+  assert.equal(account.resourceOverrides['RES-fail'],undefined);
+  assert.equal(fixture.findings.find(f=>f.id===finding.id).status,'open');
+  fixture.resources.find(r=>r.id==='RES-pass').type='Cloud Storage bucket';
+  const missing=await scan();
+  assert.equal(missing.resourcesEvaluated,0);
+  assert.equal(missing.resultSummary.pending,1);
+  const result=fixture.scanResults.find(r=>r.scanId===missing.id);
+  assert.equal(result.resourceId,undefined);
+  assert.equal(result.findingId,undefined);
+  assert.equal(fixture.findings.filter(f=>f.accountId===accountId).length,1);
+});
+
+test('Azure storage scans and SQL remediation verify only their own resource types',async()=>{
+  const owner=await signIn('owner');
+  const accountId='ACC-azure-test',checkId='AT-AZ-SQL-004';
+  fixture.accounts.push({id:accountId,tenantId,provider:'azure',status:'connected',ownerId:'USR-owner',
+    name:'Azure inventory',configurations:{publicStorage:false}});
+  fixture.resources.push(
+    {id:'RES-storage',tenantId,accountId,type:'Storage account',name:'Storage'},
+    {id:'RES-sql',tenantId,accountId,type:'SQL server',name:'SQL server'});
+  const finding={id:'FND-sql',tenantId,accountId,checkId,resourceId:'RES-sql',status:'open',
+    severity:'medium',firstSeen:new Date().toISOString(),history:[]};
+  fixture.findings.push(finding);
+  const post=(path,body={})=>request(owner,'/v1/'+path,{method:'POST',body});
+  const input={checkId,findingIds:[finding.id],format:'az_cli'};
+  const created=await post('remediations',input);
+  assert.equal(created.status,201);
+  assert.match(created.body.data.script,/RES-sql/);
+  const apply=()=>post('remediations/'+created.body.data.id+'/applied');
+  finding.resourceId='RES-storage';
+  assert.equal((await apply()).body.code,'resource_type_mismatch');
+  fixture.findings.find(f=>f.id===finding.id).resourceId='RES-sql';
+  assert.equal((await apply()).status,200);
+  const scan=(await post('accounts/'+accountId+'/scans')).body.data;
+  const results=fixture.scanResults.filter(r=>r.scanId===scan.id);
+  assert.deepEqual(results.map(r=>[r.checkId,r.resourceId,r.status]),[
+    ['AT-AZ-STG-002','RES-storage','passed'],[checkId,'RES-sql','passed']]);
+  assert.equal(fixture.findings.find(f=>f.id===finding.id).resolvedScanId,scan.id);
+  assert.equal(fixture.remediations.find(r=>r.id===created.body.data.id).status,'verified');
+});
+
 test('simulated remediation verifies only the targeted resource and keeps the original snapshot',async()=>{
   const security=await signIn('security_engineer');
   const checks=CHECKS.filter(c=>c.provider==='aws').slice(0,20);
   const account={id:'ACC-0001',tenantId,ownerId:'USR-owner',status:'connected',provider:'aws',name:'Walkthrough',checkOverrides:Object.fromEntries(checks.map((c,i)=>[c.id,i<18?'passed':'failed']))};
   fixture.accounts.push(account);
-  fixture.resources.push({id:'RES-demo',tenantId,accountId:account.id,name:'Demo bucket'});
+  fixture.resources.push({id:'RES-demo',tenantId,accountId:account.id,type:'S3 bucket',name:'Demo bucket'});
   const scan=()=>request(security,'/v1/accounts/ACC-0001/scans',{method:'POST',body:{}});
   const baseline=(await scan()).body.data;
   assert.deepEqual(baseline.resultSummary,{passed:18,failed:2,pending:0,excluded:0});
+  const readResults=async()=>(await request(security,'/v1/scans/'+baseline.id+'/results')).body.data;
+  const originalResults=await readResults();
+  assert.equal(originalResults.length,20);
+  assert.ok(originalResults.filter(r=>r.checkId.includes('-IAM-')).every(r=>!r.resourceId&&!r.findingId));
+  assert.ok(originalResults.filter(r=>r.checkId.includes('-S3-')).every(r=>r.resourceId==='RES-demo'));
   const finding=fixture.findings.find(f=>f.accountId===account.id&&f.checkId===checks[18].id);
   const input={checkId:finding.checkId,findingIds:[finding.id],format:'terraform'};
   const preview=await request(security,'/v1/remediations/preview',{method:'POST',body:input});
@@ -362,6 +447,7 @@ test('simulated remediation verifies only the targeted resource and keeps the or
   assert.equal(fixture.findings.find(f=>f.id===finding.id).resolvedScanId,verified.id);
   assert.equal(fixture.remediations.find(r=>r.id===created.body.data.id).status,'verified');
   assert.deepEqual((await request(security,'/v1/scans/'+baseline.id)).body.data.scan.resultSummary,baseline.resultSummary);
+  assert.deepEqual(await readResults(),originalResults);
   const mapped=CONTROLS.find(c=>c.checkIds.includes(finding.checkId));
   assert.ok(mapped);
   fixture.organizations[0].frameworks.push(mapped.framework);
@@ -458,4 +544,28 @@ test('report data and history are tenant-scoped, validated and persisted with au
   assert.deepEqual(auditorData.body.data.packages.map(p=>p.id),['AUD-shared']);
   assert.equal('evidenceVersions' in auditorData.body.data.packages[0],false);
   assert.deepEqual(auditorData.body.data.packages[0].controls.find(row=>row.ref===control.ref).items.map(item=>item.id),['EVD-shared']);
+});
+
+test('an approved exception hides the finding but preserves its failed scan result in dashboard and reports',async()=>{
+  const scan=fixture.scans.find(row=>row.id==='SCN-owned');
+  const originalScan=structuredClone(scan);
+  const originalResults=fixture.scanResults;
+  const evaluatedAt=new Date().toISOString();
+  try{
+    Object.assign(scan,{status:'completed',finishedAt:evaluatedAt});
+    fixture.scanResults=[{id:'RES-approved-exception-failure',tenantId,scanId:scan.id,accountId:scan.accountId,checkId:check.id,status:'failed',evaluatedAt}];
+    const owner=await signIn('owner');
+    const dashboard=await request(owner,'/v1/dashboard?period=2026-12');
+    const reports=await request(owner,'/v1/reports/data?period=2026-12');
+    assert.equal(dashboard.status,200);
+    assert.equal(reports.status,200);
+    assert.equal(dashboard.body.data.scores[0].failed,1);
+    assert.equal(dashboard.body.data.scores[0].score,0);
+    assert.equal(reports.body.data.frameworks[0].score.failed,1);
+    assert.equal(reports.body.data.frameworks[0].score.score,0);
+    assert.equal(reports.body.data.openFindings.some(f=>f.id==='FND-owned'),false);
+  }finally{
+    Object.assign(scan,originalScan);
+    fixture.scanResults=originalResults;
+  }
 });

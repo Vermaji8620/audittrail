@@ -72,7 +72,7 @@ export function ExceptionDetailPage({ id }: { id: string }) {
         <Card className="p-5">
           <DefList items={[
             ["Justification", e.justification], ["Compensating control", e.compensatingControl],
-            ["Requested by", `${e.requesterName} · ${fmtDateTime(e.requestedAt)}`], ["Decision", e.approverName ? `${e.approverName} · ${fmtDateTime(e.decidedAt)}` : e.status === "expired" ? "Expired" : "Awaiting decision"],
+            ["Requested by", `${e.requesterName} · ${fmtDateTime(e.requestedAt)}`], ["Decision", e.approverName ? `${e.approverName} · ${fmtDateTime(e.decidedAt)}` : e.status === "approved" || e.status === "rejected" ? `${e.status === "approved" ? "Approved" : "Rejected"} · approver unavailable` : e.status === "expired" ? "Expired" : "Awaiting decision"],
             ["Decision note", e.decisionNote ?? "—"], ["Check", <Link key="c" href={`/checks/${d.check.id}`}><Mono>{d.check.id}</Mono></Link>],
           ]} />
         </Card>

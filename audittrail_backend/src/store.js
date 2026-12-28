@@ -1,4 +1,4 @@
-import { CHECKS, CONTROLS } from './catalog.js';
+import { CHECKS, CONTROLS, matchesResource } from './catalog.js';
 
 const stamp = (days = 0) => new Date(Date.now() - days * 86400000).toISOString();
 const organizations = [
@@ -25,12 +25,42 @@ export function createSeedState() {
     checkOverrides:org.id==='ORG-1042'&&provider==='aws'?Object.fromEntries(CHECKS.filter(c=>c.provider==='aws').slice(0,20).map((c,i)=>[c.id,i<18?'passed':'failed'])):undefined,
   })));
   const resources = accounts.map((a,i)=>({id:`RES-${a.id}-01`,tenantId:a.tenantId,accountId:a.id,type:a.provider==='aws'?'S3 bucket':a.provider==='azure'?'Storage account':'Cloud Storage bucket',name:`${a.name}-records`,region:a.regions[0],tags:{environment:a.environment},firstSeen:stamp(180-i*4)}));
-  const findings=Array.from({length:36},(_,i)=>{const a=accounts[i%accounts.length],status=['open','in_progress','resolved','risk_accepted'][i%4],days=20+i*11,providerChecks=CHECKS.filter(c=>c.provider===a.provider),check=providerChecks[i%providerChecks.length];return {id:`FND-${String(i+1).padStart(4,'0')}`,tenantId:a.tenantId,checkId:check.id,resourceId:resources[i%resources.length].id,accountId:a.id,severity:check.severity,status,assigneeId:i%5===0?undefined:a.ownerId,firstSeen:stamp(days+25),lastSeen:stamp(days),resolvedAt:status==='resolved'?stamp(days-5):undefined,history:[{at:stamp(days+25),by:'system',type:'opened',text:'Seeded fictional configuration finding.'}]};});
+  function resourceForCheck(account,check){
+    const existing=resources.find(resource=>matchesResource(check,account,resource));
+    if(existing)return existing;
+    const number=resources.filter(resource=>resource.accountId===account.id).length+1;
+    const resource={
+      id:`RES-${account.id}-${String(number).padStart(2,'0')}`,
+      tenantId:account.tenantId,accountId:account.id,type:check.resourceType,
+      name:`${account.name}-${check.resourceType.toLowerCase().replaceAll(' ','-')}`,
+      region:['Account','Entra ID tenant','Project'].includes(check.resourceType)?'global':account.regions[0],
+      tags:{environment:account.environment},firstSeen:account.connectedAt,
+    };
+    resources.push(resource);
+    return resource;
+  }
+  const findings=Array.from({length:36},(_,i)=>{const a=accounts[i%accounts.length],status=['open','in_progress','resolved','risk_accepted'][i%4],days=20+i*11,providerChecks=CHECKS.filter(c=>c.provider===a.provider),check=providerChecks[i%providerChecks.length];return {id:`FND-${String(i+1).padStart(4,'0')}`,tenantId:a.tenantId,checkId:check.id,resourceId:resourceForCheck(a,check).id,accountId:a.id,severity:check.severity,status,assigneeId:i%5===0?undefined:a.ownerId,firstSeen:stamp(days+25),lastSeen:stamp(days),resolvedAt:status==='resolved'?stamp(days-5):undefined,history:[{at:stamp(days+25),by:'system',type:'opened',text:'A configuration issue was detected.'}]};});
   const scans=[];
   accounts.forEach((a,ai)=>[720,540,360,180].forEach((days,si)=>scans.push({id:`SCN-${String(ai*4+si+1).padStart(4,'0')}`,tenantId:a.tenantId,accountId:a.id,trigger:si===3?'scheduled':'on_demand',status:si===0&&ai===2?'partial':'completed',startedAt:stamp(days),finishedAt:stamp(days),durationSec:30+ai*3,pagesFetched:4,throttled:si===0&&ai===2?2:0,resourcesEvaluated:1,checksRun:20,opened:si%2,resolved:si?1:0,log:[{t:stamp(days),level:'info',msg:'Historical simulated scan snapshot.'}],requestedBy:'USR-0003',progress:100,resultSummary:{passed:18+(si>1?1:0),failed:2-(si>1?1:0),pending:0,excluded:0},scenarioKey:ai===0?'walkthrough':undefined})));
   scans.push({id:'SCN-0040',tenantId:organizations[0].id,accountId:accounts[0].id,trigger:'on_demand',status:'completed',startedAt:stamp(14),finishedAt:stamp(14),durationSec:28,pagesFetched:4,throttled:0,resourcesEvaluated:1,checksRun:20,opened:2,resolved:0,log:[{t:stamp(14),level:'info',msg:'Walkthrough baseline: 18 passed, 2 failed.'}],requestedBy:'USR-0003',progress:100,resultSummary:{passed:18,failed:2,pending:0,excluded:0},scenarioKey:'walkthrough'});
   scans.sort((a,b)=>Date.parse(b.startedAt)-Date.parse(a.startedAt));
-  const scanResults=scans.flatMap(scan=>{const account=accounts.find(a=>a.id===scan.accountId);const checks=CHECKS.filter(c=>c.provider===account.provider).slice(0,20);const passed=scan.resultSummary?.passed??(18+(Number(scan.id.slice(-1))%2));return checks.map((check,i)=>({id:`${scan.id}:${check.id}`,tenantId:scan.tenantId,scanId:scan.id,accountId:scan.accountId,checkId:check.id,status:i<passed?'passed':'failed',evaluatedAt:scan.finishedAt||scan.startedAt,findingId:i>=passed?findings.find(f=>f.accountId===scan.accountId&&f.checkId===check.id)?.id:undefined,source:scan.scenarioKey?'walkthrough_fixture':'seeded_outcome'}));});
+  const scanResults=scans.flatMap(scan=>{
+    const account=accounts.find(a=>a.id===scan.accountId);
+    const checks=CHECKS.filter(c=>c.provider===account.provider).slice(0,20);
+    const evaluated=new Set();
+    const results=checks.map((check,i)=>{
+      const resource=resourceForCheck(account,check);
+      evaluated.add(resource.id);
+      const failed=i>=scan.resultSummary.passed;
+      const finding=failed&&findings.find(f=>f.accountId===account.id&&f.checkId===check.id&&
+        f.resourceId===resource.id&&f.firstSeen<=scan.finishedAt&&(!f.resolvedAt||f.resolvedAt>scan.finishedAt));
+      return {id:scan.id+':'+check.id,tenantId:scan.tenantId,scanId:scan.id,accountId:account.id,
+        checkId:check.id,resourceId:resource.id,status:failed?'failed':'passed',evaluatedAt:scan.finishedAt,
+        findingId:finding?.id,source:scan.scenarioKey?'walkthrough_fixture':'seeded_outcome'};
+    });
+    scan.resourcesEvaluated=evaluated.size;
+    return results;
+  });
   const evidence=Array.from({length:30},(_,i)=>{const org=organizations[i%3],days=30+i*18,control=CONTROLS[i%CONTROLS.length];return {id:`EVD-${String(i+1).padStart(4,'0')}`,tenantId:org.id,controlIds:[control.id],title:['Access review export','Cloud configuration snapshot','Incident response exercise','Encryption control evidence'][i%4],kind:i%3===0?'config_snapshot':'manual',description:'Fictional evidence for the AuditTrail demo.',collectedAt:stamp(days),periodStart:stamp(days+30),periodEnd:stamp(days),sha256:String(i+1).padStart(64,'0'),collectorId:users[i%users.length].id,fileName:`audit-evidence-${i+1}.pdf`,fileSize:12000+i*97,versions:[{version:1,at:stamp(days),status:i%5===0?'rejected':'approved',submittedBy:users[i%users.length].id,reviewedBy:users[(i+1)%users.length].id}]};});
   const packages=Array.from({length:6},(_,i)=>({id:`AUD-${String(i+1).padStart(4,'0')}`,tenantId:organizations[i%3].id,framework:['SOC2','ISO27001','CIS-AWS'][i%3],auditType:i%2?'Type II':'Internal readiness',name:`${organizations[i%3].name} ${2024+i%3} audit`,periodStart:stamp(760-i*90),periodEnd:stamp(400-i*90),auditorFirm:'Whitfield & Crane LLP',auditorContact:'Graham Pell',auditorUserIds:['USR-0005'],status:['closed','shared','in_review','ready','draft','closed'][i],createdBy:'USR-0002',createdAt:stamp(420-i*45),updatedAt:stamp(390-i*40),gapNotes:{},excludedControlIds:[]}));
   const exceptions=Array.from({length:9},(_,i)=>({id:`EXC-${String(i+1).padStart(4,'0')}`,tenantId:organizations[i%3].id,checkId:findings[i].checkId,findingIds:[findings[i].id],scope:'resources',justification:'Temporary documented business exception for the fictional demo.',compensatingControl:'Monthly owner review and alert monitoring.',requesterId:'USR-0002',approverId:i%3?'USR-0001':undefined,status:['approved','requested','rejected'][i%3],requestedAt:stamp(100+i*8),decidedAt:i%3?undefined:stamp(90+i*8),expiresAt:stamp(-30)}));
