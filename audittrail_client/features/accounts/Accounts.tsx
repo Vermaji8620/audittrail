@@ -8,10 +8,10 @@ import { z } from "zod";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Button, ButtonLink, Callout, Card, CardHeader, DefList, ErrorState, Field, Input, Mono, PageSkeleton, ProviderChip, Segmented, Select, Tabs } from "@/components/ui";
+import { Button, ButtonLink, Callout, Card, CardHeader, DefList, ErrorState, Field, Input, LoadMore, Mono, PageSkeleton, ProviderChip, Segmented, Select, Tabs } from "@/components/ui";
 import { ConfirmDialog, useToast } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { useDraft, useUnsavedGuard } from "@/hooks/useForms";
 import { can, canOn } from "@/lib/permissions";
@@ -170,19 +170,22 @@ export function ConnectAccountPage() {
 // ---------------------------------------------------------------- detail
 export function AccountDetailPage({ id }: { id: string }) {
   const { role, user } = useApp();
-  const { data, loading, error, refetch } = useQuery(["account", id], () => accountsApi.get(id));
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["account", id], async (page, size) => {
+    const result = await accountsApi.get(id, page, size);
+    return { data: result.data.scans, meta: result.data.scansMeta, account: result.data.account, resources: result.data.resources, openFindings: result.data.openFindings, owners: result.data.owners };
+  });
   const [tab, setTab] = useState<"resources" | "scans" | "settings">("resources");
   const [scanOpen, setScanOpen] = useState(false);
   const [confirm, setConfirm] = useState<"disconnect" | null>(null);
   const { run, pending } = useAction();
   const [edit, setEdit] = useState<{ name: string; environment: CloudAccount["environment"]; scanCadenceHours: number; ownerId: string } | null>(null);
   const [q, setQ] = useState("");
-  const d = data?.data;
+  const d = data;
   useEffect(() => {
-    if (d && new URLSearchParams(location.search).get("firstScan") === "1" && d.scans.length === 0) setScanOpen(true);
+    if (d && new URLSearchParams(location.search).get("firstScan") === "1" && d.meta.total === 0) setScanOpen(true);
   }, [d]);
-  if (loading && !d) return <PageSkeleton />;
-  if (error) return <ErrorState message={error.message} onRetry={refetch} />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
+  if (error && !d) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const a = d.account;
   const manage = can(role, "accounts.manage");
@@ -213,7 +216,7 @@ export function AccountDetailPage({ id }: { id: string }) {
         ]} />
       </Card>
       <Card>
-        <div className="px-4 pt-2"><Tabs label="Account sections" value={tab} onChange={setTab} tabs={[{ id: "resources", label: "Resources", count: d.resources.length }, { id: "scans", label: "Scan history", count: d.scans.length }, ...(manage ? [{ id: "settings" as const, label: "Settings" }] : [])]} /></div>
+        <div className="px-4 pt-2"><Tabs label="Account sections" value={tab} onChange={setTab} tabs={[{ id: "resources", label: "Resources", count: d.resources.length }, { id: "scans", label: "Scan history", count: d.meta.total }, ...(manage ? [{ id: "settings" as const, label: "Settings" }] : [])]} /></div>
         <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
           {tab === "resources" && (
             <div>
@@ -237,15 +240,18 @@ export function AccountDetailPage({ id }: { id: string }) {
             </div>
           )}
           {tab === "scans" && (
+            <>
             <ul className="divide-y divide-line">
-              {d.scans.length === 0 && <li className="px-4 py-8 text-center text-sm text-ink-500">No scans yet.</li>}
-              {d.scans.map((s) => (
+              {d.data.length === 0 && <li className="px-4 py-8 text-center text-sm text-ink-500">No scans yet.</li>}
+              {d.data.map((s) => (
                 <li key={s.id}><Link href={`/scans/${s.id}`} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm text-ink-900 no-underline hover:bg-canvas">
                   <Mono>{s.id}</Mono><ScanStatusBadge status={s.status} /><span className="text-ink-700">{fmtDateTime(s.startedAt)}</span>
                   <span className="ml-auto text-ink-700">{s.resourcesEvaluated} resources · <b className="text-ink-900">{s.opened}</b> opened · <b className="text-ink-900">{s.resolved}</b> resolved</span>
                 </Link></li>
               ))}
             </ul>
+            <LoadMore shown={d.data.length} total={d.meta.total} loading={loadingMore} onClick={loadMore} />
+            </>
           )}
           {tab === "settings" && manage && (
             <form className="flex max-w-xl flex-col gap-4 p-5" onSubmit={async (e) => { e.preventDefault(); if (!edit) return; const ok = await run(() => accountsApi.update(a.id, edit), { success: "Account settings saved" }); if (ok) setEdit(null); }}>

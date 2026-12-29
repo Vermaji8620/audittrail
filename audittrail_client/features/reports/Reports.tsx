@@ -4,9 +4,9 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { Icon, type IconName } from "@/components/icons/Icon";
 import { LogoMark, Wordmark } from "@/components/brand/Logo";
-import { Badge, Button, Card, CardHeader, ErrorState, Field, PageSkeleton, Select, Toggle, cx } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, ErrorState, Field, LoadMore, PageSkeleton, Select, Skeleton, Toggle, cx } from "@/components/ui";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { can } from "@/lib/permissions";
 import { reportsApi } from "@/services/api";
 import { buildPdf, savePdf, type PdfSection } from "@/lib/pdf";
@@ -100,7 +100,7 @@ export function ReportsPage() {
   const { period, role, tenant, user } = useApp();
   const { push } = useToast();
   const { data, loading, error, refetch } = useQuery(["report-data", tenant?.id, period], () => reportsApi.data(period), { enabled: Boolean(tenant?.id && period) });
-  const history = useQuery(["report-history", tenant?.id], () => reportsApi.history(), { enabled: Boolean(tenant?.id) });
+  const history = usePagedQuery(["report-history", tenant?.id], (page, size) => reportsApi.history(page, size), { enabled: Boolean(tenant?.id) });
   const available = REPORTS.filter((r) => (role === "auditor" ? r.auditor : true));
   const [key, setKey] = useState(available[0]?.key ?? "executive");
   const def = available.find((r) => r.key === key) ?? available[0];
@@ -144,7 +144,7 @@ export function ReportsPage() {
   return (
     <PageTransition>
       <div className="no-print"><PageHeader title="Reports" description="Preview a report for the selected period, then download it as a branded PDF or CSV, or print it. Reports are marked Draft until a compliance manager issues them as final." crop="reports" /></div>
-      {loading && !d ? <PageSkeleton /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : d && def && (
+      {loading && !d ? <PageSkeleton variant="detail" /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : d && def && (
         <div className="grid gap-5 xl:grid-cols-[300px_minmax(0,1fr)]">
           <div className="no-print flex flex-col gap-5">
             <Card>
@@ -178,8 +178,9 @@ export function ReportsPage() {
             <Card className="no-print mt-5">
               <CardHeader title="Download history" subtitle="Files generated from this workspace" icon="clock" />
               <ul className="divide-y divide-line">
-                {(history.data?.data ?? []).length === 0 && <li className="px-5 py-6 text-sm text-ink-500">No reports downloaded yet.</li>}
-                {(history.data?.data ?? []).slice(0, 12).map((h) => (
+                  {history.loading && !history.data && Array.from({ length: 4 }, (_, index) => <li key={index} className="px-5 py-3"><Skeleton className="h-5 w-full max-w-[420px]" /></li>)}
+                  {!history.loading && (history.data?.data ?? []).length === 0 && <li className="px-5 py-6 text-sm text-ink-500">No reports downloaded yet.</li>}
+                {(history.data?.data ?? []).map((h) => (
                   <li key={h.id} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm">
                     <Icon name="file" size={16} className="text-ink-500" /><span className="font-mono text-[12px]">{h.fileName}</span>
                     <Badge tone={h.final ? "success" : "warning"}>{h.final ? "Final" : "Draft"}</Badge>
@@ -187,6 +188,7 @@ export function ReportsPage() {
                   </li>
                 ))}
               </ul>
+                <LoadMore shown={history.data?.data.length ?? 0} total={history.data?.meta.total ?? 0} loading={history.loadingMore} onClick={history.loadMore} />
             </Card>
           </div>
         </div>

@@ -5,9 +5,9 @@ import { useRouter } from "next/navigation";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Button, ButtonLink, Card, CardHeader, DefList, ErrorState, Mono, PageSkeleton, Progress, ProviderChip, cx } from "@/components/ui";
+import { Button, ButtonLink, Card, CardHeader, DefList, ErrorState, LoadMore, Mono, PageSkeleton, Progress, ProviderChip, cx } from "@/components/ui";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { can } from "@/lib/permissions";
 import { scansApi } from "@/services/api";
 import { ScanStatusBadge } from "@/features/shared/status";
@@ -21,7 +21,7 @@ type Row = ScanRun & { accountName: string; provider: Provider; requestedByName:
 
 export function ScansPage() {
   const { role } = useApp();
-  const { data, loading, error, refetch } = useQuery(["scans"], () => scansApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["scans"], (page, size) => scansApi.list(page, size));
   const [status, setStatus] = useState("");
   const [trigger, setTrigger] = useState("");
   const [open, setOpen] = useState(false);
@@ -53,9 +53,9 @@ export function ScansPage() {
           ))}</ul>
         </Card>
       )}
-      {error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      {error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Card>
-          <DataTable caption="Scan runs" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading} rowHref={(r) => `/scans/${r.id}`} searchPlaceholder="Search scans or accounts"
+          <DataTable caption="Scan runs" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading && !data} rowHref={(r) => `/scans/${r.id}`} searchPlaceholder="Search scans or accounts"
             rightAlign={["resourcesEvaluated", "opened", "resolved", "throttled", "durationSec"]} hiddenColumns={["throttled"]}
             toolbar={<>
               <FilterSelect label="Status" value={status} onChange={setStatus} options={[{ value: "running", label: "Running" }, { value: "completed", label: "Completed" }, { value: "partial", label: "Partial" }, { value: "failed", label: "Failed" }]} />
@@ -63,6 +63,7 @@ export function ScansPage() {
             </>}
             csv={{ fileName: "scans.csv", headers: ["Scan", "Account", "Status", "Trigger", "Started", "Finished", "Duration (s)", "Pages", "Throttled", "Resources", "Checks", "Opened", "Resolved"], row: (s) => [s.id, s.accountName, s.status, s.trigger, s.startedAt, s.finishedAt ?? "", s.durationSec ?? "", s.pagesFetched, s.throttled, s.resourcesEvaluated, s.checksRun, s.opened, s.resolved] }}
             totals={{ label: "Total", cells: { resourcesEvaluated: (rs) => fmtNum(rs.reduce((a, r) => a + r.resourcesEvaluated, 0)), opened: (rs) => fmtNum(rs.reduce((a, r) => a + r.opened, 0)), resolved: (rs) => fmtNum(rs.reduce((a, r) => a + r.resolved, 0)), throttled: (rs) => fmtNum(rs.reduce((a, r) => a + r.throttled, 0)) } }} />
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
       <RunScanModal open={open} onClose={() => setOpen(false)} />
@@ -76,7 +77,7 @@ export function ScanDetailPage({ id }: { id: string }) {
   const { push } = useToast();
   const [retrying, setRetrying] = useState(false);
   const d = data?.data;
-  if (loading && !d) return <PageSkeleton />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const s = d.scan;

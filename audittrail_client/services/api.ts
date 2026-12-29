@@ -8,6 +8,7 @@ import { commit, getDb, nextId, resetWorkspace, restoreDefaultRecords } from "./
 import { HttpError, httpRequest, item, list, request, setCsrfToken } from "./http";
 import { isExpired, readSession, sessionRole, writeSession } from "./session";
 import { can, canOn, ROLE_LABEL, type Action } from "@/lib/permissions";
+import { fetchCachedQuery, scopedQueryKey } from "./queryCache";
 import * as E from "@/lib/engine";
 
 import { DEFAULT_PASSWORD, DEFAULT_SETTINGS, RES, SEV_FAIL, hex, resourceFor, rng } from "@/data/seed";
@@ -23,6 +24,11 @@ function ctx(): Ctx {
   const role = sessionRole(session);
   if (!user || !role || user.status !== "active") throw new HttpError(401, "unauthenticated", "Sign in to continue.");
   return { db, session, user, tenantId: session.tenantId, role };
+}
+const pageParams = (page: number, pageSize: number) => `page=${page}&pageSize=${pageSize}`;
+function pageLocal<T>(response: ApiList<T>, page: number, pageSize: number): ApiList<T> {
+  const start = (page - 1) * pageSize;
+  return { data: response.data.slice(start, start + pageSize), meta: { page, pageSize, total: response.meta.total } };
 }
 function need(c: Ctx, a: Action) { if (!can(c.role, a)) throw new HttpError(403, "forbidden", `Your role (${ROLE_LABEL[c.role]}) can't do this.`); }
 function needOn(c: Ctx, a: Parameters<typeof canOn>[1], owns: boolean) { if (!canOn(c.role, a, owns)) throw new HttpError(403, "forbidden", `Your role (${ROLE_LABEL[c.role]}) can't do this for this record.`); }
@@ -56,9 +62,8 @@ export const authApi = {
   },
   /** DELETE /v1/auth/sessions/current */
   signOut: async () => {
-    await httpRequest("DELETE", "/v1/auth/sessions/current");
-    setCsrfToken(null);
-    writeSession(null);
+    try { await httpRequest("DELETE", "/v1/auth/sessions/current"); }
+    finally { setCsrfToken(null); writeSession(null); }
     return item({ ok: true });
   },
   acceptInvitation: async (input: { token: string; name: string; email: string; password: string }) => {
@@ -124,7 +129,8 @@ export const authApi = {
 export const meApi = {
   /** GET /v1/me */
   get: async () => {
-    const result = await httpRequest<ReturnType<typeof item<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role; session: Session; csrfToken: string }>>>("GET", "/v1/me");
+    const session = readSession();
+    const result = await fetchCachedQuery(scopedQueryKey(session, ["me"]), () => httpRequest<ReturnType<typeof item<{ user: Omit<User, "password">; tenants: Tenant[]; role: Role; memberRole: Role; session: Session; csrfToken: string }>>>("GET", "/v1/me"));
     setCsrfToken(result.data.csrfToken);
     return result;
   },
@@ -260,7 +266,7 @@ export const accountsApi = {
   /** GET /v1/accounts */
   list: () => httpRequest<ApiList<CloudAccount & { ownerName: string; resourceCount: number; openFindings: number }>>("GET", "/v1/accounts"),
   /** GET /v1/accounts/:id */
-  get: (id: string) => httpRequest<ApiItem<{ account: CloudAccount & { ownerName: string }; resources: (Resource & { openFindings: number })[]; scans: ScanRun[]; openFindings: number; owners: { id: string; name: string }[] }>>("GET", `/v1/accounts/${encodeURIComponent(id)}`),
+  get: (id: string, page = 1, pageSize = 10) => httpRequest<ApiItem<{ account: CloudAccount & { ownerName: string }; resources: (Resource & { openFindings: number })[]; scans: ScanRun[]; scansMeta: { page: number; pageSize: number; total: number }; openFindings: number; owners: { id: string; name: string }[] }>>("GET", `/v1/accounts/${encodeURIComponent(id)}?${pageParams(page, pageSize)}`),
   /** POST /v1/accounts */
   create: (input: { provider: Provider; name: string; nativeId: string; reference: string; externalId?: string; environment: CloudAccount["environment"]; regions: string[]; scanCadenceHours: number }) =>
     httpRequest<ApiItem<CloudAccount>>("POST", "/v1/accounts", input),
@@ -273,7 +279,7 @@ export const accountsApi = {
 };
 
 export const scansApi = {
-  list: () => httpRequest<ApiList<ScanRun & { accountName: string; provider: Provider; requestedByName: string }>>("GET", "/v1/scans"),
+  list: (page = 1, pageSize = 10) => httpRequest<ApiList<ScanRun & { accountName: string; provider: Provider; requestedByName: string }>>("GET", `/v1/scans?${pageParams(page, pageSize)}`),
   get: (id: string) => httpRequest<ApiItem<{ scan: ScanRun; account: CloudAccount; requestedByName: string; results: unknown[]; canRetry: boolean }>>("GET", `/v1/scans/${encodeURIComponent(id)}`),
   start: (accountId: string) => httpRequest<ApiItem<ScanRun>>("POST", `/v1/accounts/${encodeURIComponent(accountId)}/scans`),
   retry: (id: string) => httpRequest<ApiItem<ScanRun>>("POST", `/v1/scans/${encodeURIComponent(id)}/retry`),
@@ -293,7 +299,7 @@ function findingRow(db: Database, f: Finding, sla: TenantSettings["sla"], ex: Ma
 }
 export const findingsApi = {
   /** GET /v1/findings */
-  list: () => httpRequest<ApiList<FindingRow>>("GET", "/v1/findings"),
+  list: (page = 1, pageSize = 10) => httpRequest<ApiList<FindingRow>>("GET", `/v1/findings?${pageParams(page, pageSize)}`),
   /** GET /v1/findings/:id */
   get: (id: string) => httpRequest<ApiItem<{ finding: Omit<FindingRow, "history"> & { history: (Finding["history"][number] & { byName: string })[] }; check: Check; resource: Resource; account: CloudAccount; controls: Control[]; exception?: RiskException; remediation?: Remediation; assignees: { id: string; name: string }[]; owns: boolean }>>("GET", `/v1/findings/${encodeURIComponent(id)}`),
   /** PATCH /v1/findings/:id */
@@ -311,7 +317,7 @@ type RemediationQueue = {
   history: (Remediation & { generatedByName: string; appliedByName?: string })[];
 };
 export const remediationApi = {
-  queue: () => httpRequest<ApiItem<RemediationQueue>>("GET", "/v1/remediation/queue"),
+  queue: (page = 1, pageSize = 10) => httpRequest<ApiItem<RemediationQueue & { historyMeta: { page: number; pageSize: number; total: number } }>>("GET", `/v1/remediation/queue?${pageParams(page, pageSize)}`),
   preview: (checkId: string, findingIds: string[], format: RemediationFormat) =>
     httpRequest<ApiItem<{ script: string; previewHash: string }>>("POST", "/v1/remediations/preview", { checkId, findingIds, format }),
   create: (checkId: string, findingIds: string[], format: RemediationFormat, previewHash: string) =>
@@ -321,12 +327,12 @@ export const remediationApi = {
 
 export const checksApi = {
   /** GET /v1/checks */
-  list: () => request("GET", "/v1/checks", () => {
+  list: (page = 1, pageSize = 10) => request("GET", `/v1/checks?${pageParams(page, pageSize)}`, () => {
     const c = ctx(); need(c, "checks.view");
     const providers = new Set(c.db.accounts.filter((a) => a.tenantId === c.tenantId).map((a) => a.provider));
     const tenant = c.db.tenants.find((t) => t.id === c.tenantId)!;
     const disabled = new Set(c.db.disabledChecks[c.tenantId] ?? []);
-    return list(c.db.checks.map((check) => {
+    return pageLocal(list(c.db.checks.map((check) => {
       const passRate = E.checkPassRate(c.db, c.tenantId, check.id, Date.now());
       return {
         ...check,
@@ -337,7 +343,7 @@ export const checksApi = {
         evaluated: passRate.evaluated,
         controls: E.controlsForCheck(c.db, check.id).filter((control) => tenant.frameworks.includes(control.framework)).length,
       };
-    }));
+    })), page, pageSize);
   }),
   /** GET /v1/checks/:id */
   get: (id: string) => request("GET", `/v1/checks/${id}`, () => {
@@ -380,16 +386,17 @@ export const frameworksApi = {
     })));
   }),
   /** GET /v1/frameworks/:key?period= */
-  get: (key: FrameworkKey, periodKey: string) => request("GET", `/v1/frameworks/${key}`, () => {
+  get: (key: FrameworkKey, periodKey: string, page = 1, pageSize = 10) => request("GET", `/v1/frameworks/${key}?period=${encodeURIComponent(periodKey)}&${pageParams(page, pageSize)}`, () => {
     const c = ctx(); need(c, "frameworks.view");
     const t = c.db.tenants.find((x) => x.id === c.tenantId)!;
     if (!t.frameworks.includes(key)) notFound("Framework");
     const p = E.monthPeriod(periodKey);
     const evals = E.evaluateControls(c.db, c.tenantId, key, p.end);
+    const controls = evals.map((e) => ({ ...e.control, status: e.status, openCount: e.open.length, applicableChecks: e.applicableChecks.length, passingChecks: e.passingChecks, ratio: e.ratio, evidence: E.controlEvidenceState(c.db, c.tenantId, e.control.id, p.end).state }));
     return item({
       framework: c.db.frameworks.find((f) => f.key === key)!,
       score: E.frameworkScore(c.db, c.tenantId, key, p.end),
-      controls: evals.map((e) => ({ ...e.control, status: e.status, openCount: e.open.length, applicableChecks: e.applicableChecks.length, passingChecks: e.passingChecks, ratio: e.ratio, evidence: E.controlEvidenceState(c.db, c.tenantId, e.control.id, p.end).state })),
+      controls: controls.slice((page - 1) * pageSize, page * pageSize), controlsMeta: { page, pageSize, total: controls.length }, domains: [...new Set(controls.map((control) => control.domain))],
     });
   }),
   /** GET /v1/controls/:id?period= */
@@ -436,7 +443,7 @@ type EvidenceLibrary = {
 };
 const evidencePath = (id: string) => `/v1/evidence/${encodeURIComponent(id)}`;
 export const evidenceApi = {
-  list: (period: string) => httpRequest<ApiItem<EvidenceLibrary>>("GET", `/v1/evidence?period=${encodeURIComponent(period)}`),
+  list: (period: string, page = 1, pageSize = 10) => httpRequest<ApiItem<EvidenceLibrary & { itemsMeta: { page: number; pageSize: number; total: number } }>>("GET", `/v1/evidence?period=${encodeURIComponent(period)}&${pageParams(page, pageSize)}`),
   create: (input: { controlIds: string[]; title: string; description: string; periodStart: string; periodEnd: string; fileName?: string; content?: string; findingId?: string; scanId?: string; packageId?: string; draft?: boolean }) =>
     httpRequest<ApiItem<EvidenceItem>>("POST", "/v1/evidence", input),
   get: (id: string) => httpRequest<ApiItem<EvidenceRow>>("GET", evidencePath(id)),
@@ -466,8 +473,8 @@ type PackageDetail = {
 };
 type PackagePeriod = { framework: FrameworkKey; periodStart: string; periodEnd: string };
 export const packagesApi = {
-  list: () => httpRequest<ApiList<PackageSummary>>("GET", "/v1/packages"),
-  get: (id: string) => httpRequest<ApiItem<PackageDetail>>("GET", `/v1/packages/${encodeURIComponent(id)}`),
+  list: (page = 1, pageSize = 10) => httpRequest<ApiList<PackageSummary>>("GET", `/v1/packages?${pageParams(page, pageSize)}`),
+  get: (id: string, page = 1, pageSize = 10) => httpRequest<ApiItem<PackageDetail & { controlsMeta: { page: number; pageSize: number; total: number } }>>("GET", `/v1/packages/${encodeURIComponent(id)}?${pageParams(page, pageSize)}`),
   preview: (input: PackagePeriod) => httpRequest<ApiItem<(Readiness & { automated: number; manual: number }) | null>>("POST", "/v1/packages/preview", input),
   create: (input: PackagePeriod & { auditType: string; name: string; auditorFirm: string; auditorContact: string }) =>
     httpRequest<ApiItem<EvidencePackage>>("POST", "/v1/packages", input),
@@ -503,7 +510,7 @@ export const dashboardApi = {
 };
 
 export const activityApi = {
-  list: () => httpRequest<ApiList<AuditLogEntry & { actorName: string }>>("GET", "/v1/audit-log"),
+  list: (page = 1, pageSize = 10) => httpRequest<ApiList<AuditLogEntry & { actorName: string }>>("GET", `/v1/audit-log?${pageParams(page, pageSize)}`),
 };
 export const notificationsApi = {
   list: () => httpRequest<ApiList<Notification>>("GET", "/v1/notifications"),
@@ -515,7 +522,7 @@ export const reportsApi = {
   /** GET /v1/reports/periods — tenant-scoped historical months with source data */
   periods: () => httpRequest<ApiList<string>>("GET", "/v1/reports/periods"),
   /** GET /v1/reports/history */
-  history: () => httpRequest<ApiList<GeneratedReport & { generatedByName: string }>>("GET", "/v1/reports/history"),
+  history: (page = 1, pageSize = 10) => httpRequest<ApiList<GeneratedReport & { generatedByName: string }>>("GET", `/v1/reports/history?${pageParams(page, pageSize)}`),
   /** POST /v1/reports/history — records a file the client has just generated */
   record: (input: Omit<GeneratedReport, "id" | "tenantId" | "generatedBy" | "generatedAt">) => httpRequest<ApiItem<{ ok: true }>>("POST", "/v1/reports/history", input),
   /** GET /v1/reports/data — the dataset each report renders */
@@ -525,7 +532,7 @@ export const reportsApi = {
 // ---------------------------------------------------------------- users & settings
 export const usersApi = {
   /** GET /v1/users */
-  list: () => httpRequest<ApiList<{ id: string; name: string; email: string; title: string; status: string; lastActiveAt?: string; role: Role; auditorFirm?: string; isSelf: boolean }>>("GET", "/v1/users"),
+  list: (page = 1, pageSize = 10) => httpRequest<ApiList<{ id: string; name: string; email: string; title: string; status: string; lastActiveAt?: string; role: Role; auditorFirm?: string; isSelf: boolean }>>("GET", `/v1/users?${pageParams(page, pageSize)}`),
   /** POST /v1/users/invitations */
   invite: async (input: { email: string; role: Role; name?: string }) => {
     const result = await httpRequest<ReturnType<typeof item<{ email: string; role: Role; expiresAt: string }>>>("POST", "/v1/users/invitations", { email: input.email.trim().toLowerCase(), role: input.role });

@@ -19,6 +19,13 @@ app.use(async(_req,_res,next)=>{try{await connectRepositories();next();}catch(er
 
 const item=data=>({data});
 const list=data=>({data,meta:{total:data.length,page:1,pageSize:data.length||1}});
+const paged=(data,q)=>{
+  const requested=q.query.page!==undefined||q.query.pageSize!==undefined;
+  const page=Math.max(1,Number.parseInt(q.query.page||'1',10)||1);
+  const pageSize=requested?Math.min(100,Math.max(1,Number.parseInt(q.query.pageSize||'10',10)||10)):Math.max(1,data.length);
+  const start=(page-1)*pageSize;
+  return {data:data.slice(start,start+pageSize),meta:{total:data.length,page,pageSize}};
+};
 const err=(res,status,code,message,fields)=>res.status(status).json({status,code,message,...(fields?{fields}:{})});
 const now=()=>new Date().toISOString();
 const reportSnapshotId=data=>createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -218,7 +225,8 @@ app.get('/v1/users',async(q,r)=>{
     rows.push({id:invitation.id,name:invitation.email.split('@')[0],email:invitation.email,title:'',status:'invited',role:invitation.role,isSelf:false});
     knownEmails.add(invitation.email.toLowerCase());
   }
-  r.json(list(rows));
+  rows.sort((a,b)=>a.name.localeCompare(b.name));
+  r.json(paged(rows,q));
 });
 app.patch('/v1/users/:id',async(q,r)=>{
   if(!can(q.ctx.role,'users.manage'))return deny(r);
@@ -249,7 +257,7 @@ app.get('/v1/accounts',async(q,r)=>{
   const [accounts,users,findings,resources,exceptions,scans]=await Promise.all([findMany('accounts',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId}),findMany('findings',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('exceptions',tenantFilter(q)),findMany('scans',tenantFilter(q))]);
   const visibleAccounts=[];for(const account of accounts)if(await canAccessAccount(q,account))visibleAccounts.push(account);
   const open=f=>!['resolved','risk_accepted'].includes(effectiveFinding(f,exceptions).status);
-  r.json(list(visibleAccounts.map(a=>({...a,lastScanAt:latestScanAt(scans.filter(s=>s.accountId===a.id)),ownerName:users.find(u=>u.id===a.ownerId&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId))?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&open(f)).length}))));
+  r.json(paged(visibleAccounts.map(a=>({...a,lastScanAt:latestScanAt(scans.filter(s=>s.accountId===a.id)),ownerName:users.find(u=>u.id===a.ownerId&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId))?.name||a.ownerId,resourceCount:resources.filter(x=>x.accountId===a.id).length,openFindings:findings.filter(f=>f.accountId===a.id&&open(f)).length})),q));
 });
 app.get('/v1/accounts/:id',async(q,r)=>{
   if(!can(q.ctx.role,'accounts.read')&&!can(q.ctx.role,'accounts.read_own'))return deny(r);
@@ -259,7 +267,8 @@ app.get('/v1/accounts/:id',async(q,r)=>{
   const open=f=>f.status!=='resolved'&&f.status!=='risk_accepted'&&!exceptions.some(e=>e.status==='approved'&&e.findingIds?.includes(f.id)&&Date.parse(e.expiresAt)>Date.now());
   const members=users.filter(u=>u.status==='active'&&u.memberships?.some(m=>m.tenantId===q.ctx.tenantId));
   const orderedScans=[...scans].sort((a,b)=>Date.parse(b.finishedAt||b.startedAt)-Date.parse(a.finishedAt||a.startedAt));
-  r.json(item({account:{...account,lastScanAt:latestScanAt(scans),ownerName:members.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&open(f)).length})),scans:orderedScans.slice(0,30),openFindings:findings.filter(open).length,owners:members.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name}))}));
+  const scanPage=paged(orderedScans.map(s=>({...s,accountName:account.name,provider:account.provider,requestedByName:users.find(u=>u.id===s.requestedBy)?.name||'Schedule'})),q);
+  r.json(item({account:{...account,lastScanAt:latestScanAt(scans),ownerName:members.find(u=>u.id===account.ownerId)?.name||account.ownerId},resources:resources.map(x=>({...x,openFindings:findings.filter(f=>f.resourceId===x.id&&open(f)).length})),scans:scanPage.data,scansMeta:scanPage.meta,openFindings:findings.filter(open).length,owners:members.filter(u=>['owner','security_engineer','cloud_engineer'].includes(u.memberships.find(m=>m.tenantId===q.ctx.tenantId).role)).map(u=>({id:u.id,name:u.name}))}));
 });
 
 const accountProviders=['aws','azure','gcp'];
@@ -422,7 +431,7 @@ app.get('/v1/scans',async(q,r)=>{
   if(!can(q.ctx.role,'scans.read')&&!can(q.ctx.role,'scans.read_own'))return deny(r);
   const [scans,accounts,users]=await Promise.all([findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('accounts',tenantFilter(q)),findMany('users',{'memberships.tenantId':q.ctx.tenantId})]);
   const visible=[];for(const scan of scans)if(await canAccessScan(q,scan))visible.push(scan);
-  r.json(list(visible.map(s=>({...s,accountName:accounts.find(a=>a.id===s.accountId)?.name||s.accountId,provider:accounts.find(a=>a.id===s.accountId)?.provider||'aws',requestedByName:users.find(u=>u.id===s.requestedBy)?.name||'Schedule'}))));
+  r.json(paged(visible.map(s=>({...s,accountName:accounts.find(a=>a.id===s.accountId)?.name||s.accountId,provider:accounts.find(a=>a.id===s.accountId)?.provider||'aws',requestedByName:users.find(u=>u.id===s.requestedBy)?.name||'Schedule'})),q));
 });
 app.get('/v1/scans/:id',async(q,r)=>{
   if(!can(q.ctx.role,'scans.read')&&!can(q.ctx.role,'scans.read_own'))return deny(r);
@@ -488,7 +497,7 @@ app.get('/v1/checks',async(q,r)=>{
   const providers=new Set(accounts.map(a=>a.provider));
   const frameworks=new Set(organization?.frameworks||[]);
   const nowMs=Date.now();
-  r.json(list(CHECKS.map(c=>{
+  r.json(paged(CHECKS.map(c=>{
     const applicableAccounts=accounts.filter(a=>a.provider===c.provider);
     const accountIds=new Set(applicableAccounts.map(a=>a.id));
     const evaluated=resources.filter(resource=>accountIds.has(resource.accountId)&&resource.type===c.resourceType&&Date.parse(resource.firstSeen)<=nowMs).length;
@@ -506,9 +515,9 @@ app.get('/v1/checks',async(q,r)=>{
       evaluated,
       controls:CONTROLS.filter(control=>frameworks.has(control.framework)&&control.checkIds.includes(c.id)).length,
     };
-  })));
+  }),q));
 });
-app.get('/v1/frameworks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(list(FRAMEWORKS.filter(f=>allowed.has(f.key))));});
+app.get('/v1/frameworks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(paged(FRAMEWORKS.filter(f=>allowed.has(f.key)),q));});
 app.get('/v1/dashboard',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);
   const [findings,scans,scanResults,accounts,resources,evidence,packages,settings,exceptions,organization]=await Promise.all([findMany('findings',tenantFilter(q)),findMany('scans',tenantFilter(q),{sort:{startedAt:-1}}),findMany('scanResults',tenantFilter(q)),findMany('accounts',tenantFilter(q)),findMany('resources',tenantFilter(q)),findMany('evidence',tenantFilter(q)),findMany('packages',tenantFilter(q)),findOne('settings',{tenantId:q.ctx.tenantId}),findMany('exceptions',tenantFilter(q)),findOne('organizations',{id:q.ctx.tenantId})]);

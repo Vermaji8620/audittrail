@@ -5,11 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Avatar, Badge, Button, Callout, Card, CardHeader, ErrorState, Field, Input, Mono, PageSkeleton, Segmented, Select, Toggle, cx } from "@/components/ui";
+import { Avatar, Badge, Button, Callout, Card, CardHeader, ErrorState, Field, Input, LoadMore, Mono, PageSkeleton, Segmented, Select, Toggle, cx } from "@/components/ui";
 import { ConfirmDialog, Modal, useToast } from "@/components/ui/overlays";
 import { Icon } from "@/components/icons/Icon";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { useUnsavedGuard } from "@/hooks/useForms";
 import { ROLE_DESC, ROLE_LABEL, ROLES } from "@/lib/permissions";
@@ -22,7 +22,7 @@ import type { AuditLogEntry, FrameworkKey, Role, TenantSettings } from "@/types"
 // ---------------------------------------------------------------- activity
 type LRow = AuditLogEntry & { actorName: string };
 export function ActivityPage() {
-  const { data, loading, error, refetch } = useQuery(["activity"], () => activityApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["activity"], (page, size) => activityApi.list(page, size));
   const [area, setArea] = useState("");
   const [actor, setActor] = useState("");
   const rows = useMemo(() => (data?.data ?? []).filter((l) => (!area || l.action.startsWith(area + ".")) && (!actor || l.actorId === actor)), [data, area, actor]);
@@ -37,14 +37,15 @@ export function ActivityPage() {
   return (
     <PageTransition>
       <PageHeader title="Activity" description="An append-only history of every change in this organization: who did what, to which record, and when." crop="activity" />
-      {error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      {error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Card>
-          <DataTable caption="Activity log" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading} searchPlaceholder="Search activity" pageSize={50} initialSort={[{ id: "at", desc: true }]}
+          <DataTable caption="Activity log" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading && !data} searchPlaceholder="Search activity" pageSize={10} initialSort={[{ id: "at", desc: true }]}
             toolbar={<>
               <FilterSelect label="Area" value={area} onChange={setArea} options={["finding", "scan", "account", "remediation", "exception", "evidence", "package", "report", "user", "settings", "check"].map((x) => ({ value: x, label: x[0].toUpperCase() + x.slice(1) }))} />
               <FilterSelect label="Person" value={actor} onChange={setActor} options={actors} />
             </>}
             csv={{ fileName: `activity-${isoDay()}.csv`, headers: ["ID", "Time", "Actor", "Action", "Record", "Summary"], row: (l) => [l.id, l.at, l.actorName, l.action, l.entity, l.summary] }} />
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
     </PageTransition>
@@ -57,7 +58,7 @@ export function NotificationsPage() {
   const router = useRouter();
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const items = (data?.data ?? []).filter((n) => filter === "all" || !n.read);
-  if (loading && !data) return <PageSkeleton />;
+  if (loading && !data) return <PageSkeleton variant="list" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   return (
     <PageTransition>
@@ -84,7 +85,7 @@ export function NotificationsPage() {
 // ---------------------------------------------------------------- users
 type URow = { id: string; name: string; email: string; title: string; status: string; lastActiveAt?: string; role: Role; auditorFirm?: string; isSelf: boolean };
 export function UsersPage() {
-  const { data, loading, error, refetch } = useQuery(["users"], () => usersApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["users"], (page, size) => usersApi.list(page, size));
   const { run, pending } = useAction();
   const { push } = useToast();
   const [invite, setInvite] = useState(false);
@@ -117,11 +118,12 @@ export function UsersPage() {
   return (
     <PageTransition>
       <PageHeader title="Users" description="Everyone with access to this organization and the role that decides what they can do." crop="settings" actions={<Button variant="primary" icon="plus" onClick={() => { setInvite(true); setLink(null); }}>Invite person</Button>} />
-      {error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      {error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Card>
-          <DataTable caption="Users" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading} searchPlaceholder="Search people" initialSort={[{ id: "name", desc: false }]}
+          <DataTable caption="Users" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading && !data} searchPlaceholder="Search people" initialSort={[{ id: "name", desc: false }]}
             toolbar={<FilterSelect label="Role" value={roleFilter} onChange={setRoleFilter} options={ROLES.map((r) => ({ value: r, label: ROLE_LABEL[r] }))} />}
             csv={{ fileName: `users-${isoDay()}.csv`, headers: ["Name", "Email", "Role", "Status", "Last active"], row: (u) => [u.name, u.email, ROLE_LABEL[u.role], u.status, u.lastActiveAt ?? ""] }} />
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
       <Card className="mt-5"><CardHeader title="Roles" subtitle="What each role can do" />
@@ -160,7 +162,7 @@ export function SettingsPage() {
   useEffect(() => { if (data) { setS(data.data.settings); setOrg({ name: data.data.tenant.name, industry: data.data.tenant.industry, frameworks: data.data.tenant.frameworks }); } }, [data]);
   const dirty = Boolean(data && s && org && (JSON.stringify(s) !== JSON.stringify(data.data.settings) || org.name !== data.data.tenant.name || org.industry !== data.data.tenant.industry || org.frameworks.join() !== data.data.tenant.frameworks.join()));
   const { dialog } = useUnsavedGuard(dirty);
-  if (loading && !data) return <PageSkeleton />;
+  if (loading && !data) return <PageSkeleton variant="form" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!s || !org) return null;
   const save = () => { const { tenantId: _t, ...rest } = s; void _t; return run(() => settingsApi.update({ ...rest, tenant: org }), { success: "Settings saved" }); };

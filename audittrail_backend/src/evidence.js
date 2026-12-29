@@ -239,12 +239,14 @@ export function registerEvidence(app){
     const period=q.query.period;
     if(period!==undefined&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))fail(422,'Choose a valid month.');
     const cutoff=period?Math.min(Date.now(),Date.UTC(Number(period.slice(0,4)),Number(period.slice(5)),1)-1):Date.now();
-    const items=evidence.filter(e=>!e.collectedAt||Date.parse(e.collectedAt)<=cutoff).map(e=>show(q,e,packages,users)).filter(Boolean);
+    const items=evidence.filter(e=>!e.collectedAt||Date.parse(e.collectedAt)<=cutoff).map(e=>show(q,e,packages,users)).filter(Boolean).sort((a,b)=>Date.parse(b.collectedAt||0)-Date.parse(a.collectedAt||0));
     for(const item of items)item.state=state([item],cutoff,settings);
     const controls=CONTROLS.filter(c=>org.frameworks.includes(c.framework)&&(!can(q.ctx.role,'evidence.read_shared')||items.some(e=>e.controlIds.includes(c.id)))).map(c=>({
       id:c.id,ref:c.ref,title:c.title,framework:c.framework,state:state(items.filter(e=>approved(e)&&e.kind!=='scan_export'&&e.controlIds.includes(c.id)),cutoff,settings)
     }));
-    return {items,coverage:coverage(controls),controls,frameworks:[...new Set(controls.map(c=>c.framework))]};
+    const page=Math.max(1,Number.parseInt(q.query.page||'1',10)||1),pageSize=Math.min(100,Math.max(1,Number.parseInt(q.query.pageSize||'10',10)||10));
+    const allControls=controls;
+    return {items:items.slice((page-1)*pageSize,page*pageSize),itemsMeta:{page,pageSize,total:items.length},coverage:coverage(allControls),controls:allControls,frameworks:[...new Set(allControls.map(c=>c.framework))]};
   }));
   app.post('/v1/evidence',route(create,createOptions));
   app.get('/v1/evidence/:id',route(async q=>{
@@ -264,13 +266,17 @@ export function registerEvidence(app){
   for(const action of ['submit','decision'])app.post('/v1/evidence/:id/versions/:version/'+action,route(q=>transition(q,action),write));
   app.get('/v1/packages',route(async q=>{
     const lib=await library(q);
-    return lib.packages.filter(p=>visiblePackage(q,p)).map(p=>{const {pkg,readiness}=packageData(q,p,lib);return {...pkg,readiness};});
+    return lib.packages.filter(p=>visiblePackage(q,p)).map(p=>{const {pkg,readiness}=packageData(q,p,lib);return {...pkg,readiness};}).sort((a,b)=>Date.parse(b.createdAt||0)-Date.parse(a.createdAt||0));
   },{listing:true}));
   app.get('/v1/packages/:id',route(async q=>{
     const lib=await library(q);
     const p=lib.packages.find(p=>p.id===q.params.id&&visiblePackage(q,p));
     if(!p)fail(404,'Package was not found.');
-    return packageData(q,p,lib);
+    const detail=packageData(q,p,lib);
+    const page=Math.max(1,Number.parseInt(q.query.page||'1',10)||1),pageSize=Math.min(100,Math.max(1,Number.parseInt(q.query.pageSize||'10',10)||10));
+    detail.controlsMeta={page,pageSize,total:detail.controls.length};
+    detail.controls=detail.controls.slice((page-1)*pageSize,page*pageSize);
+    return detail;
   }));
   app.post('/v1/packages/preview',route(q=>packageCreate(q,true)));
   app.post('/v1/packages',route(q=>packageCreate(q,false),createOptions));

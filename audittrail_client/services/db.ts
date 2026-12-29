@@ -2,6 +2,7 @@
 // Persists to localStorage under a versioned key. Only services/* may import this module.
 import type { AuditLogEntry, Database, Notification, Role } from "@/types";
 import { DB_VERSION, generateSeed } from "@/data/seed";
+import { invalidateQueryCache } from "./queryCache";
 
 export const STORAGE_KEY = `audittrail.workspace.v${DB_VERSION}`;
 export const SESSION_KEY = "audittrail.session.v1";
@@ -72,6 +73,7 @@ export function commit<T>(fn: (d: Database) => T, audit?: AuditSpec | AuditSpec[
     }
   }
   persistNow();
+  invalidateQueryCache();
   emit();
   return result;
 }

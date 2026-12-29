@@ -9,10 +9,11 @@ import { Badge, Button, ButtonLink, Callout, Field, Input } from "@/components/u
 import { Icon } from "@/components/icons/Icon";
 import { useToast } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
-import { authApi, passwordRules } from "@/services/api";
+import { authApi, dashboardApi, meApi, passwordRules, reportsApi } from "@/services/api";
 import { isApiError } from "@/services/http";
 import { homeFor, ROLE_LABEL } from "@/lib/permissions";
 import { isExpired, readSession, sessionRole, writeSession } from "@/services/session";
+import { prefetchQuery } from "@/services/queryCache";
 import type { Role } from "@/types";
 import { AuthHeading, AuthLayout, PasswordRules } from "./AuthLayout";
 
@@ -26,6 +27,7 @@ export function SignInPage() {
   const returnTo = safeReturn(params.get("returnTo"));
   const { push } = useToast();
   const [formError, setFormError] = useState<string | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [quick, setQuick] = useState<{ role: Role; name: string; email: string; title: string }[]>([]);
   const [busyRole, setBusyRole] = useState<string | null>(null);
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<z.infer<typeof signInSchema>>({ resolver: zodResolver(signInSchema), defaultValues: { email: "", password: "" } });
@@ -40,9 +42,26 @@ export function SignInPage() {
     if (res.needsOnboarding) return router.push("/onboarding");
     router.push(returnTo ?? homeFor(res.role ?? "viewer"));
   };
+  const prepareWorkspace = async (res: { needsOnboarding: boolean; role?: Role }) => {
+    if (res.needsOnboarding) return done(res);
+    const destination = returnTo ?? homeFor(res.role ?? "viewer");
+    setPreparing(true);
+    const minimumDisplay = new Promise<void>((resolve) => setTimeout(resolve, 4000));
+    const warm = async () => {
+      const currentSession = readSession();
+      const profile = await meApi.get();
+      const tenantId = currentSession?.tenantId;
+      if (!currentSession || !tenantId || destination.split("?")[0] !== "/dashboard") return;
+      const periods = await prefetchQuery(currentSession, ["report-periods", tenantId], () => reportsApi.periods());
+      const period = periods.data[0];
+      if (period) await prefetchQuery(currentSession, ["dashboard", profile.data.tenants.find((tenant) => tenant.id === tenantId)?.id, period], () => dashboardApi.get(period));
+    };
+    await Promise.all([minimumDisplay, warm().catch(() => undefined)]);
+    done(res);
+  };
   const onSubmit = handleSubmit(async (v) => {
     setFormError(null);
-    try { const r = await authApi.signIn(v.email, v.password); done(r.data); }
+    try { const r = await authApi.signIn(v.email, v.password); await prepareWorkspace(r.data); }
     catch (e) {
       const msg = isApiError(e) ? e.message : "Sign-in failed.";
       setFormError(msg);
@@ -51,7 +70,7 @@ export function SignInPage() {
   });
   const quickSignIn = async (q: { role: Role; email: string; name: string }) => {
     setBusyRole(q.role);
-    try { const r = await authApi.signIn(q.email, "Trail-2026!"); push({ tone: "success", title: `Signed in as ${q.name}` }); done(r.data); }
+    try { const r = await authApi.signIn(q.email, "Trail-2026!"); push({ tone: "success", title: `Signed in as ${q.name}` }); await prepareWorkspace(r.data); }
     catch (e) { setFormError(isApiError(e) ? e.message : "Sign-in failed."); }
     finally { setBusyRole(null); }
   };
@@ -59,7 +78,8 @@ export function SignInPage() {
   return (
     <AuthLayout>
       <AuthHeading title="Sign in to AuditTrail" body={returnTo ? "Sign in to continue to the page you requested." : "Welcome back. Pick up where your last scan left off."} />
-      <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
+      {preparing && <div role="status" className="mb-4 flex items-center gap-3 rounded-xl border border-line bg-canvas px-4 py-3 text-sm text-ink-600"><span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-accent-text border-r-transparent" />Preparing your workspace…</div>}
+      <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4" aria-busy={preparing}>
         {formError && <Callout tone="danger">{formError}</Callout>}
         <Field label="Work email" htmlFor="email" error={errors.email?.message}>
           <Input id="email" type="email" autoComplete="email" invalid={Boolean(errors.email)} describedBy={errors.email ? "email-error" : undefined} {...register("email")} />

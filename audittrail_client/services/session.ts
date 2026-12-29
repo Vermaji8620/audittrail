@@ -1,10 +1,12 @@
 import type { Role, Session } from "@/types";
+import { invalidateQueryCache } from "./queryCache";
 
 const listeners = new Set<() => void>();
 let cached: Session | null = null;
 
 export function readSession() { return cached; }
 export function writeSession(session: Session | null) {
+  if (!session || (cached && (cached.userId !== session.userId || cached.tenantId !== session.tenantId))) invalidateQueryCache();
   cached = session;
   listeners.forEach((listener) => listener());
 }

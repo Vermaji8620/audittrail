@@ -200,14 +200,36 @@ export function Progress({ value, label, tone = "brand", className }: { value: n
   );
 }
 export function Skeleton({ className }: { className?: string }) { return <div className={cx("skeleton", className)} aria-hidden="true" />; }
-export function PageSkeleton() {
+export function PageSkeleton({ variant = "generic" }: { variant?: "dashboard" | "list" | "detail" | "form" | "generic" }) {
   return (
-    <div className="flex flex-col gap-4" role="status" aria-label="Loading">
-      <Skeleton className="h-24 w-full" />
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-24" />)}</div>
-      <Skeleton className="h-72 w-full" />
+    <div className="flex flex-col gap-4" role="status" aria-label="Loading page">
+      <span className="sr-only">Loading page content…</span>
+      <div className="flex items-start justify-between gap-4"><div className="flex min-w-0 flex-1 flex-col gap-2"><Skeleton className="h-3 w-28" /><Skeleton className="h-7 w-56 max-w-full" /><Skeleton className="h-4 w-80 max-w-full" /></div><Skeleton className="h-9 w-32 shrink-0" /></div>
+      {variant === "dashboard" ? <>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-24" />)}</div>
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"><Skeleton className="h-72" /><Skeleton className="h-72" /></div>
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"><Skeleton className="h-64" /><Skeleton className="h-64" /></div>
+      </> : variant === "list" ? <>
+        <div className="flex flex-wrap gap-2"><Skeleton className="h-9 w-52" /><Skeleton className="h-9 w-32" /><Skeleton className="h-9 w-28" /></div>
+        <div className="overflow-hidden rounded-xl border border-line bg-surface">{Array.from({ length: 7 }, (_, i) => <Skeleton key={i} className={`mx-4 my-3 h-8 ${i === 0 ? "w-[94%]" : "w-[88%]"}`} />)}</div>
+      </> : variant === "detail" ? <>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-20" />)}</div>
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"><Skeleton className="h-72" /><Skeleton className="h-56" /></div>
+      </> : variant === "form" ? <>
+        <div className="grid gap-4 rounded-xl border border-line bg-surface p-5">{Array.from({ length: 5 }, (_, i) => <div key={i} className="flex flex-col gap-2"><Skeleton className="h-4 w-32" /><Skeleton className="h-10 w-full" /></div>)}<Skeleton className="h-10 w-32" /></div>
+      </> : <>
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-24" />)}</div>
+        <div className="grid gap-4 lg:grid-cols-2"><Skeleton className="h-64" /><Skeleton className="h-64" /></div>
+      </>}
     </div>
   );
+}
+export function LoadMore({ shown, total, loading, onClick }: { shown: number; total: number; loading?: boolean; onClick: () => void }) {
+  if (shown >= total) return null;
+  return <div className="flex flex-col items-center gap-2 border-t border-line px-4 py-4" aria-live="polite">
+    <p className="text-[13px] text-ink-500">Showing {shown.toLocaleString()} of {total.toLocaleString()}</p>
+    <Button variant="secondary" loading={loading} disabled={loading} onClick={onClick}>Load more</Button>
+  </div>;
 }
 export function EmptyState({ icon = "search", title, body, action }: { icon?: IconName; title: string; body?: ReactNode; action?: ReactNode }) {
   return (
