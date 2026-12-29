@@ -7,10 +7,10 @@ import { z } from "zod";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Badge, Button, Callout, Card, CardHeader, ErrorState, Field, Input, Mono, PageSkeleton, Progress, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, CardHeader, ErrorState, Field, Input, LoadMore, Mono, PageSkeleton, Progress, Textarea } from "@/components/ui";
 import { Drawer } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { useDraft, useUnsavedGuard } from "@/hooks/useForms";
 import { can } from "@/lib/permissions";
@@ -26,7 +26,10 @@ const KIND: Record<EvidenceItem["kind"], string> = { config_snapshot: "Configura
 export function EvidencePage() {
   const params = useSearchParams();
   const { period, role } = useApp();
-  const { data, loading, error, refetch } = useQuery(["evidence", period], () => evidenceApi.list(period), { enabled: Boolean(period) });
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["evidence", period], async (page, size) => {
+    const result = await evidenceApi.list(period, page, size);
+    return { data: result.data.items, meta: result.data.itemsMeta, coverage: result.data.coverage, controls: result.data.controls, frameworks: result.data.frameworks };
+  }, { enabled: Boolean(period) });
   const [kind, setKind] = useState("");
   const [state, setState] = useState("");
   const [fw, setFw] = useState("");
@@ -34,8 +37,8 @@ export function EvidencePage() {
   const [adding, setAdding] = useState<string[] | null>(params.get("add") && can(role, "evidence.add") ? [params.get("add")!] : null);
   const [selected, setSelected] = useState<string | null>(null);
   const controlFilter = params.get("control");
-  const d = data?.data;
-  const rows = useMemo(() => (d?.items ?? []).filter((e) => (!kind || e.kind === kind) && (!state || e.state === state) && (!fw || e.controlIds.some((c) => c.startsWith(fw + ":"))) && (!controlFilter || e.controlIds.includes(controlFilter))), [d, kind, state, fw, controlFilter]);
+  const d = data;
+  const rows = useMemo(() => (d?.data ?? []).filter((e) => (!kind || e.kind === kind) && (!state || e.state === state) && (!fw || e.controlIds.some((c) => c.startsWith(fw + ":"))) && (!controlFilter || e.controlIds.includes(controlFilter))), [d, kind, state, fw, controlFilter]);
   const gaps = (d?.controls ?? []).filter((c) => c.state !== "current" && (!fw || c.framework === fw));
   const cols = useMemo<Col<Row>[]>(() => [
     { id: "id", accessorKey: "id", header: "Evidence", cell: ({ row }) => <span className="flex flex-col"><Mono className="text-[12px] text-ink-500">{row.original.id}</Mono><span>{row.original.title}</span></span> },
@@ -50,8 +53,8 @@ export function EvidencePage() {
     { id: "actions", header: "", enableSorting: false, enableHiding: false, cell: ({ row }) =>
       <Button size="sm" variant="ghost" onClick={() => setSelected(row.original.id)}>Versions</Button> },
   ], [role]);
-  if (loading && !d) return <PageSkeleton />;
-  if (error) return <ErrorState message={error.message} onRetry={refetch} />;
+  if (loading && !d) return <PageSkeleton variant="list" />;
+  if (error && !d) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   return (
     <PageTransition>
@@ -89,6 +92,7 @@ export function EvidencePage() {
           </>}
           csv={{ fileName: `evidence-${period}.csv`, headers: ["Evidence", "Title", "Type", "Controls", "Collected", "Period start", "Period end", "Freshness", "Collected by", "File", "SHA-256"], row: (e) => [e.id, e.title, KIND[e.kind], e.controlRefs.join(" "), e.collectedAt, e.periodStart, e.periodEnd, e.state, e.collectorName, e.fileName ?? "", e.sha256] }}
           totals={{ label: "Items", cells: { fileSize: (rs) => fmtBytes(rs.reduce((a, r) => a + (r.fileSize ?? 0), 0)) } }} />
+        <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
       </Card>
       <AddEvidenceDrawer open={adding !== null} onClose={() => setAdding(null)} preselect={adding ?? []} controls={d.controls} />
       {selected && <VersionHistory id={selected} onClose={() => setSelected(null)} />}
@@ -219,7 +223,7 @@ function VersionHistory({ id, onClose }: { id: string; onClose: () => void }) {
   const own = item?.collectorId === user?.id && can(role, "evidence.add");
   const decide = (decision: "approved" | "rejected") => latest && run(() => evidenceApi.decide(id, latest.version, decision, note), { success: "Evidence " + decision });
   return <Drawer open onClose={onClose} title={item?.title ?? "Evidence versions"} description={id} width={600}>
-    {loading && <PageSkeleton />}
+    {loading && <PageSkeleton variant="detail" />}
     {error && <ErrorState message={error.message} onRetry={refetch} />}
     {item && <div className="space-y-4">
       <p>{item.description}</p>

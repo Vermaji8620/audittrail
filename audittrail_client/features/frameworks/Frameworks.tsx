@@ -5,10 +5,10 @@ import { ScoreRing, Sparkline } from "@/components/charts";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Lift, PageTransition, Stagger, StaggerItem } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Badge, Button, ButtonLink, Card, CardHeader, ErrorState, Mono, PageSkeleton, Progress, ProviderChip, SeverityChip, Toggle } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card, CardHeader, ErrorState, LoadMore, Mono, PageSkeleton, Progress, ProviderChip, SeverityChip, Toggle } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { can } from "@/lib/permissions";
 import { checksApi, frameworksApi } from "@/services/api";
@@ -26,7 +26,7 @@ export function FrameworksPage() {
   return (
     <PageTransition>
       <PageHeader title="Frameworks" description="Each check maps to framework controls. Scores are the average, across assessed controls, of the share of each control's checks that pass." crop="frameworks" />
-      {loading && !data ? <PageSkeleton /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      {loading && !data ? <PageSkeleton variant="list" /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Stagger className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {(data?.data ?? []).map((f) => (
             <StaggerItem key={f.framework.key}>
@@ -54,11 +54,14 @@ export function FrameworksPage() {
 type CRow = Control & { status: ControlStatus; openCount: number; applicableChecks: number; passingChecks: number; ratio: number | null; evidence: EvidenceState };
 export function FrameworkDetailPage({ fw }: { fw: FrameworkKey }) {
   const { period, tenant } = useApp();
-  const { data, loading, error, refetch } = useQuery(["framework", fw, period], () => frameworksApi.get(fw, period), { enabled: Boolean(period) });
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["framework", fw, period], async (page, size) => {
+    const result = await frameworksApi.get(fw, period, page, size);
+    return { data: result.data.controls, meta: result.data.controlsMeta, framework: result.data.framework, score: result.data.score, domains: result.data.domains };
+  }, { enabled: Boolean(period) });
   const [status, setStatus] = useState("");
   const [domain, setDomain] = useState("");
-  const d = data?.data;
-  const rows = useMemo(() => (d?.controls ?? []).filter((c) => (!status || c.status === status) && (!domain || c.domain === domain)), [d, status, domain]);
+  const d = data;
+  const rows = useMemo(() => (d?.data ?? []).filter((c) => (!status || c.status === status) && (!domain || c.domain === domain)), [d, status, domain]);
   const cols = useMemo<Col<CRow>[]>(() => [
     { id: "ref", accessorFn: (r) => r.ref, header: "Control", sortFn: "alphanumeric", cell: ({ row }) => <span className="flex flex-col"><Mono className="text-[12px] text-ink-500">{refLabel(row.original)}</Mono><span>{row.original.title}</span></span> },
     { id: "domain", accessorKey: "domain", header: "Domain" },
@@ -67,8 +70,8 @@ export function FrameworkDetailPage({ fw }: { fw: FrameworkKey }) {
     { id: "openCount", accessorKey: "openCount", header: "Open findings" },
     { id: "evidence", accessorKey: "evidence", header: "Evidence", cell: ({ row }) => <EvidenceStateBadge state={row.original.evidence} /> },
   ], []);
-  if (loading && !d) return <PageSkeleton />;
-  if (error) return <ErrorState message={error.message} onRetry={refetch} />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
+  if (error && !d) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const s = d.score;
   return (
@@ -88,10 +91,11 @@ export function FrameworkDetailPage({ fw }: { fw: FrameworkKey }) {
         <DataTable caption={`${d.framework.shortName} controls`} data={rows} columns={cols} getRowId={(r) => r.id} rowHref={(r) => `/frameworks/${fw}/controls/${encodeURIComponent(r.id)}`} searchPlaceholder="Search controls" rightAlign={["openCount", "checks"]} pageSize={50}
           toolbar={<>
             <FilterSelect label="Status" value={status} onChange={setStatus} options={[{ value: "passing", label: "Passing" }, { value: "partial", label: "Partial" }, { value: "failing", label: "Failing" }, { value: "not_assessed", label: "Not assessed" }, { value: "manual", label: "Manual evidence" }]} />
-            <FilterSelect label="Domain" value={domain} onChange={setDomain} options={[...new Set(d.controls.map((c) => c.domain))].map((x) => ({ value: x, label: x }))} />
+            <FilterSelect label="Domain" value={domain} onChange={setDomain} options={d.domains.map((x) => ({ value: x, label: x }))} />
           </>}
           csv={{ fileName: `${fw.toLowerCase()}-controls-${period}.csv`, headers: ["Control", "Title", "Domain", "Status", "Checks passing", "Checks applicable", "Open findings", "Evidence"], row: (c) => [refLabel(c), c.title, c.domain, c.status, c.passingChecks, c.applicableChecks, c.openCount, c.evidence] }}
           totals={{ label: "Controls", cells: { openCount: (rs) => fmtNum(rs.reduce((a, r) => a + r.openCount, 0)) } }} />
+        <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
       </Card>
     </PageTransition>
   );
@@ -101,7 +105,7 @@ export function ControlDetailPage({ controlId }: { controlId: string }) {
   const { period } = useApp();
   const { data, loading, error, refetch } = useQuery(["control", controlId, period], () => frameworksApi.control(controlId, period), { enabled: Boolean(period) });
   const d = data?.data;
-  if (loading && !d) return <PageSkeleton />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const exportCsv = () => downloadCsv(`${d.control.id.replace(/[:.]/g, "-")}-status-${period}.csv`,
@@ -150,7 +154,7 @@ export function ControlDetailPage({ controlId }: { controlId: string }) {
 // ---------------------------------------------------------------- checks
 type KRow = Check & { enabled: boolean; applicable: boolean; passRate: number | null; failing: number; evaluated: number; controls: number };
 export function ChecksPage() {
-  const { data, loading, error, refetch } = useQuery(["checks"], () => checksApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["checks"], (page, size) => checksApi.list(page, size));
   const [provider, setProvider] = useState("");
   const [severity, setSeverity] = useState("");
   const [state, setState] = useState("applicable");
@@ -168,10 +172,10 @@ export function ChecksPage() {
   ], []);
   return (
     <PageTransition>
-      <PageHeader title="Check library" description={`${data?.data.length ?? "—"} configuration checks across AWS, Azure and GCP, each mapped to SOC 2, ISO 27001 and CIS controls.`} crop="checks" />
-      {error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      <PageHeader title="Check library" description={`${data?.meta.total ?? "—"} configuration checks across AWS, Azure and GCP, each mapped to SOC 2, ISO 27001 and CIS controls.`} crop="checks" />
+      {error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Card>
-          <DataTable caption="Checks" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading} rowHref={(r) => `/checks/${r.id}`} searchPlaceholder="Search checks" rightAlign={["passRate", "failing", "controls"]} hiddenColumns={["source"]}
+          <DataTable caption="Checks" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading && !data} rowHref={(r) => `/checks/${r.id}`} searchPlaceholder="Search checks" rightAlign={["passRate", "failing", "controls"]} hiddenColumns={["source"]}
             toolbar={<>
               <FilterSelect label="Show" value={state} onChange={setState} options={[{ value: "applicable", label: "Applicable to my clouds" }, { value: "failing", label: "Failing now" }, { value: "disabled", label: "Disabled" }]} />
               <FilterSelect label="Provider" value={provider} onChange={setProvider} options={[{ value: "aws", label: "AWS" }, { value: "azure", label: "Azure" }, { value: "gcp", label: "GCP" }]} />
@@ -179,6 +183,7 @@ export function ChecksPage() {
             </>}
             csv={{ fileName: "check-library.csv", headers: ["Check", "Title", "Provider", "Service", "Severity", "Resource type", "Source", "Source reference", "CIS reference", "Pass rate %", "Failing resources", "Enabled"], row: (c) => [c.id, c.title, c.provider.toUpperCase(), c.service, c.severity, c.resourceType, c.source, c.sourceRef, c.cisRef, c.passRate ?? "", c.failing, c.enabled ? "yes" : "no"] }}
             totals={{ label: "Checks", cells: { failing: (rs) => fmtNum(rs.reduce((a, r) => a + r.failing, 0)) } }} />
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
     </PageTransition>
@@ -191,7 +196,7 @@ export function CheckDetailPage({ id }: { id: string }) {
   const [confirm, setConfirm] = useState(false);
   const { run, pending } = useAction();
   const d = data?.data;
-  if (loading && !d) return <PageSkeleton />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const c = d.check;

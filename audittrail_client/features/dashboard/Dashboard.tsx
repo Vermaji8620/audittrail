@@ -40,7 +40,7 @@ export function DashboardPage() {
           {can(role, "reports.export") && <ButtonLink href="/reports" icon="report">Generate report</ButtonLink>}
         </>}
       />
-      {loading && !d ? <PageSkeleton /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : d && (
+      {loading && !d ? <PageSkeleton variant="dashboard" /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : d && (
         <div className="flex flex-col gap-5">
           <Stagger className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {d.scores.map((s) => (

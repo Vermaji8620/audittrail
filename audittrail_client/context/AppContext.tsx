@@ -6,6 +6,7 @@ import { isExpired, onSession, readSession, touchSession, writeSession } from "@
 import { meApi, reportsApi } from "@/services/api";
 import { useDataVersion } from "@/hooks/useApi";
 import { availableMonths } from "@/lib/engine";
+import { prefetchQuery } from "@/services/queryCache";
 
 interface AppState {
   ready: boolean;
@@ -61,8 +62,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     getDb();
     meApi.get().then((result) => {
       const { session, ...rest } = result.data;
-      writeSession({ ...session, role: result.data.role });
       setProfile(rest);
+      writeSession({ ...session, role: result.data.role });
     }).catch(() => { writeSession(null); setProfile(null); }).finally(() => { setMounted(true); setAuthReady(true); });
   }, []);
   const session = useSyncExternalStore(onSession, readSessionSnapshot, serverSnapshot);
@@ -71,18 +72,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const tenantId = session?.tenantId;
     if (!tenantId || !profile?.role || profile.role === "auditor") return;
     let active = true;
-    reportsApi.periods().then((result) => { if (active) setServerPeriods((current) => ({ ...current, [tenantId]: result.data })); }).catch(() => {});
+    prefetchQuery(session, ["report-periods", tenantId], () => reportsApi.periods()).then((result) => { if (active) setServerPeriods((current) => ({ ...current, [tenantId]: result.data })); }).catch(() => {});
     return () => { active = false; };
   }, [session?.tenantId, profile?.role]);
   useEffect(() => {
     let active = true;
     if (!session?.tenantId) { setProfile(null); return; }
-    setProfile(null);
+    if (profile?.user.id === session.userId && profile.tenants.some((t) => t.id === session.tenantId)) return;
     meApi.get().then((result) => { if (active) setProfile(result.data); }).catch(() => {
       if (active) { setProfile(null); writeSession(null); }
     });
     return () => { active = false; };
-  }, [session?.userId, session?.tenantId]);
+  }, [session?.userId, session?.tenantId, profile]);
 
   // theme
   const [theme, setThemeState] = useState<ThemePref>("system");

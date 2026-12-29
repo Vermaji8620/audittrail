@@ -3,24 +3,27 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
-import { Badge, Card, CardHeader, Checkbox, EmptyState, ErrorState, Input, Mono, PageSkeleton, ProviderChip, SeverityChip, cx } from "@/components/ui";
-import { useQuery } from "@/hooks/useApi";
+import { Badge, Card, CardHeader, Checkbox, EmptyState, ErrorState, Input, LoadMore, Mono, PageSkeleton, ProviderChip, SeverityChip, cx } from "@/components/ui";
+import { usePagedQuery } from "@/hooks/useApi";
 import { remediationApi } from "@/services/api";
 import { hasTemplate } from "@/lib/remediation";
 import { RemediationPanel } from "./RemediationPanel";
 import { fmtRelative } from "@/utils/format";
 
 export function RemediationPage() {
-  const { data, loading, error, refetch } = useQuery(["remediation-queue"], () => remediationApi.queue());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["remediation-queue"], async (page, size) => {
+    const result = await remediationApi.queue(page, size);
+    return { data: result.data.history, meta: result.data.historyMeta, groups: result.data.groups };
+  });
   const [active, setActive] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
-  const groups = useMemo(() => (data?.data.groups ?? []).filter((g) => !q || `${g.check.id} ${g.check.title}`.toLowerCase().includes(q.toLowerCase())), [data, q]);
+  const groups = useMemo(() => (data?.groups ?? []).filter((g) => !q || `${g.check.id} ${g.check.title}`.toLowerCase().includes(q.toLowerCase())), [data, q]);
   const group = groups.find((g) => g.key === active) ?? groups[0];
   useEffect(() => { if (group) setSelected(new Set(group.findings.map((f) => f.id))); }, [group?.key, group?.findings.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (loading && !data) return <PageSkeleton />;
-  if (error) return <ErrorState message={error.message} onRetry={refetch} />;
-  const history = data?.data.history ?? [];
+  if (loading && !data) return <PageSkeleton variant="list" />;
+  if (error && !data) return <ErrorState message={error.message} onRetry={refetch} />;
+  const history = data?.data ?? [];
   return (
     <PageTransition>
       <PageHeader title="Remediation" description="Fix one misconfiguration across every affected resource at once. Apply a simulated change and verify it with a scan." crop="remediation" />
@@ -79,6 +82,7 @@ export function RemediationPage() {
               <span className="ml-auto text-ink-700">{r.findingIds.length} finding{r.findingIds.length === 1 ? "" : "s"} · {r.generatedByName} · {fmtRelative(r.generatedAt)}</span>
             </li>
           ))}</ul>
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
     </PageTransition>

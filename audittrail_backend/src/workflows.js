@@ -19,7 +19,9 @@ export function route(handler,{write=false,created=false,listing=false}={}) {
   return async(q,r,next)=>{
     try {
       const data = await (write ? atomic(()=>handler(q)) : handler(q));
-      r.status(created?201:200).json(listing ? {data,meta:{page:1,pageSize:data.length||1,total:data.length}} : {data});
+        const page=Math.max(1,Number.parseInt(q.query.page||'1',10)||1);
+        const pageSize=q.query.page!==undefined||q.query.pageSize!==undefined?Math.min(100,Math.max(1,Number.parseInt(q.query.pageSize||'10',10)||10)):Math.max(1,data.length);
+        r.status(created?201:200).json(listing ? {data:data.slice((page-1)*pageSize,page*pageSize),meta:{page,pageSize,total:data.length}} : {data});
     } catch(error) {
       if(error.code===11000) return r.status(409).json({status:409,code:'duplicate',message:'This operation was already recorded.'});
       if(error.status && error.code) return r.status(error.status).json({status:error.status,code:error.code,message:error.message});
@@ -248,8 +250,9 @@ export function registerWorkflows(app,visibleFindings) {
       if(!groups.has(key)) groups.set(key,{key,check,findings:[]});
       groups.get(key).findings.push(f);
     }
-    const history=(await findMany('remediations',scope(q),{sort:{generatedAt:-1}})).filter(r=>r.findingIds.every(id=>rows.some(f=>f.id===id))).slice(0,30).map(r=>({...r,generatedByName:nameOf(users,r.generatedBy),appliedByName:nameOf(users,r.appliedBy)}));
-    return {groups:[...groups.values()],history};
+    const allHistory=(await findMany('remediations',scope(q),{sort:{generatedAt:-1}})).filter(r=>r.findingIds.every(id=>rows.some(f=>f.id===id))).map(r=>({...r,generatedByName:nameOf(users,r.generatedBy),appliedByName:nameOf(users,r.appliedBy)}));
+    const page=Math.max(1,Number.parseInt(q.query.page||'1',10)||1),pageSize=Math.min(100,Math.max(1,Number.parseInt(q.query.pageSize||'10',10)||10));
+    return {groups:[...groups.values()],history:allHistory.slice((page-1)*pageSize,page*pageSize),historyMeta:{page,pageSize,total:allHistory.length}};
   }));
   app.post('/v1/remediations/preview',route(q=>preview(q)));
   app.post('/v1/remediations',route(q=>preview(q,true),create));

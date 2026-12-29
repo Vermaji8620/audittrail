@@ -8,10 +8,10 @@ import { z } from "zod";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Lift, PageTransition, Stagger, StaggerItem } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Badge, Button, ButtonLink, Callout, Card, CardHeader, Checkbox, EmptyState, ErrorState, Field, Input, Mono, PageSkeleton, Progress, Select, Textarea } from "@/components/ui";
+import { Badge, Button, ButtonLink, Callout, Card, CardHeader, Checkbox, EmptyState, ErrorState, Field, Input, LoadMore, Mono, PageSkeleton, Progress, Select, Textarea } from "@/components/ui";
 import { ConfirmDialog, Modal } from "@/components/ui/overlays";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { useDraft, useUnsavedGuard } from "@/hooks/useForms";
 import { can } from "@/lib/permissions";
@@ -26,14 +26,14 @@ import type { EvidenceState } from "@/lib/engine";
 
 export function AuditsPage() {
   const { role } = useApp();
-  const { data, loading, error, refetch } = useQuery(["packages"], () => packagesApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["packages"], (page, size) => packagesApi.list(page, size));
   const items = data?.data ?? [];
   return (
     <PageTransition>
       <PageHeader title={role === "auditor" ? "Shared evidence packages" : "Audits"} crop="audits"
         description={role === "auditor" ? "Evidence packages your clients have shared with you. Everything here is read-only." : "Evidence packages for each audit: the controls in scope, the evidence for each, and what's still missing."}
         actions={can(role, "packages.manage") ? <ButtonLink href="/audits/new" variant="primary" icon="plus">New evidence package</ButtonLink> : undefined} />
-      {loading && !data ? <PageSkeleton /> : error ? <ErrorState message={error.message} onRetry={refetch} /> : items.length === 0 ? (
+      {loading && !data ? <PageSkeleton variant="list" /> : error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : items.length === 0 ? (
         <Card><EmptyState icon="package" title={role === "auditor" ? "Nothing has been shared with you yet" : "No evidence packages yet"} body={role === "auditor" ? "When a client shares a package, it appears here." : "Create a package to track readiness for your next audit."} action={can(role, "packages.manage") ? <ButtonLink href="/audits/new" icon="plus" variant="primary">New evidence package</ButtonLink> : undefined} /></Card>
       ) : (
         <Stagger className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -51,6 +51,7 @@ export function AuditsPage() {
           ))}
         </Stagger>
       )}
+      {!loading && <LoadMore shown={items.length} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />}
     </PageTransition>
   );
 }
@@ -141,7 +142,10 @@ const NEXT: Partial<Record<PackageStatus, { to: PackageStatus; label: string }>>
 
 export function PackageDetailPage({ id }: { id: string }) {
   const { role, tenant, user } = useApp();
-  const { data, loading, error, refetch } = useQuery(["package", id], () => packagesApi.get(id));
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["package", id], async (page, size) => {
+    const result = await packagesApi.get(id, page, size);
+    return { data: result.data.controls, meta: result.data.controlsMeta, pkg: result.data.pkg, framework: result.data.framework, readiness: result.data.readiness, excluded: result.data.excluded, auditors: result.data.auditors };
+  });
   const { run, pending } = useAction();
   const [state, setState] = useState("");
   const [ack, setAck] = useState<PC | null>(null);
@@ -149,8 +153,8 @@ export function PackageDetailPage({ id }: { id: string }) {
   const [share, setShare] = useState(false);
   const [chosen, setChosen] = useState<string[]>([]);
   const [closeOpen, setCloseOpen] = useState(false);
-  const d = data?.data;
-  const rows = useMemo(() => (d?.controls ?? []).filter((c) => !state || (state === "gap" ? c.state !== "current" : c.state === state)), [d, state]);
+  const d = data;
+  const rows = useMemo(() => (d?.data ?? []).filter((c) => !state || (state === "gap" ? c.state !== "current" : c.state === state)), [d, state]);
   const manage = can(role, "packages.manage") && d?.pkg.status !== "closed";
   const cols = useMemo<Col<PC>[]>(() => [
     { id: "ref", accessorKey: "ref", header: "Control", sortFn: "alphanumeric", cell: ({ row }) => <span className="flex flex-col"><Mono className="text-[12px] text-ink-500">{row.original.ref}</Mono><span>{row.original.title}</span></span> },
@@ -164,8 +168,8 @@ export function PackageDetailPage({ id }: { id: string }) {
         {row.original.state !== "current" && <Button size="sm" variant="ghost" onClick={() => { setAck(row.original); setNote(row.original.note ?? ""); }}>{row.original.acknowledged ? "Edit note" : "Acknowledge gap"}</Button>}
       </span>) : null },
   ], [manage, role, d?.pkg.status, id]);
-  if (loading && !d) return <PageSkeleton />;
-  if (error) return <ErrorState message={error.message} onRetry={refetch} />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
+  if (error && !d) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const p = d.pkg, r = d.readiness;
   const next = NEXT[p.status];
@@ -173,16 +177,18 @@ export function PackageDetailPage({ id }: { id: string }) {
 
   const exportIndex = async (kind: "pdf" | "csv") => {
     const base = `${p.id}-evidence-index-${isoDay()}`;
+    const pages = Math.ceil(d.meta.total / 10);
+    const allControls = (await Promise.all(Array.from({ length: pages }, (_, index) => packagesApi.get(p.id, index + 1, 10)))).flatMap((result) => result.data.controls);
     if (kind === "csv") {
       downloadCsv(`${base}.csv`, ["Package", "Control", "Title", "Domain", "Collection", "Evidence state", "Acknowledged", "Note", "Evidence ID", "Evidence title", "Collected", "SHA-256"],
-        d.controls.flatMap((c) => (c.items.length ? c.items : [null]).map((e) => [p.id, c.ref, c.title, c.domain, c.automated ? "Automated" : "Manual", c.state, c.acknowledged ? "yes" : "no", c.note ?? "", e?.id ?? "", e?.title ?? "", e?.collectedAt ?? "", e?.sha256 ?? ""])));
+        allControls.flatMap((c) => (c.items.length ? c.items : [null]).map((e) => [p.id, c.ref, c.title, c.domain, c.automated ? "Automated" : "Manual", c.state, c.acknowledged ? "yes" : "no", c.note ?? "", e?.id ?? "", e?.title ?? "", e?.collectedAt ?? "", e?.sha256 ?? ""])));
     } else {
       const doc = buildPdf({
         title: "Evidence package index", subtitle: `${p.id} · ${p.auditType}`, org: tenant?.name ?? "", period: `${fmtDate(p.periodStart)} – ${fmtDate(p.periodEnd)}`, generatedBy: user?.name ?? "", draft: p.status === "draft" || p.status === "in_review",
         sections: [
           { kpis: [{ label: "Readiness", value: `${r.pct}%` }, { label: "Controls in scope", value: String(r.total) }, { label: "With current evidence", value: String(r.covered) }, { label: "Acknowledged gaps", value: String(r.acknowledged) }] },
           { paragraphs: [`Audit firm: ${p.auditorFirm}. Status: ${p.status.replace("_", " ")}. Evidence fingerprints are SHA-256 hashes of the collected files and exports.`] },
-          { heading: "Controls and evidence", table: { head: ["Control", "Title", "Evidence", "Items", "Latest item", "Collected", "SHA-256 (prefix)"], body: d.controls.map((c) => { const e = c.items[0]; return [c.ref, c.title, c.state + (c.acknowledged && c.state !== "current" ? " (acknowledged)" : ""), c.items.length, e?.id ?? "—", e ? fmtDate(e.collectedAt) : "—", e ? e.sha256.slice(0, 16) : "—"]; }), columnStyles: { 1: { cellWidth: 150 } } } },
+          { heading: "Controls and evidence", table: { head: ["Control", "Title", "Evidence", "Items", "Latest item", "Collected", "SHA-256 (prefix)"], body: allControls.map((c) => { const e = c.items[0]; return [c.ref, c.title, c.state + (c.acknowledged && c.state !== "current" ? " (acknowledged)" : ""), c.items.length, e?.id ?? "—", e ? fmtDate(e.collectedAt) : "—", e ? e.sha256.slice(0, 16) : "—"]; }), columnStyles: { 1: { cellWidth: 150 } } } },
           ...(d.excluded.length ? [{ heading: "Excluded from scope", table: { head: ["Control", "Title"], body: d.excluded.map((x) => [x.ref, x.title]) } }] : []),
         ],
       });
@@ -212,10 +218,11 @@ export function PackageDetailPage({ id }: { id: string }) {
         <DataTable caption="Controls in scope" data={rows} columns={cols} getRowId={(x) => x.id} searchPlaceholder="Search controls" rightAlign={["items"]} pageSize={50}
           toolbar={<FilterSelect label="Evidence" value={state} onChange={setState} options={[{ value: "gap", label: "Needs evidence" }, { value: "current", label: "Current" }, { value: "stale", label: "Stale" }, { value: "missing", label: "Missing" }]} />}
           totals={{ label: "Controls", cells: { items: (rs) => rs.reduce((a, x) => a + x.items.length, 0) } }} />
+        <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
       </Card>
       <Card className="mt-5 space-y-4 p-5">
         <h2 className="font-semibold">Approved evidence</h2>
-        {Array.from(new Map(d.controls.flatMap(c => c.items).map(e => [e.id, e])).values()).map(e => <div key={e.id}>
+        {Array.from(new Map(d.data.flatMap(c => c.items).map(e => [e.id, e])).values()).map(e => <div key={e.id}>
           <p>{e.title} · Version {e.version}</p>
           {e.hasFile ? <SampleFile id={e.id} version={e.version} /> : <p>Metadata only</p>}
         </div>)}

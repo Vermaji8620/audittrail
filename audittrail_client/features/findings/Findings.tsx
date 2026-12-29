@@ -5,11 +5,11 @@ import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { PageTransition } from "@/components/motion";
 import { DataTable, FilterSelect, type Col } from "@/components/tables/DataTable";
-import { Badge, Button, ButtonLink, Callout, Card, CardHeader, DefList, ErrorState, Field, Input, Mono, PageSkeleton, ProviderChip, Select, SeverityChip, Textarea, cx } from "@/components/ui";
+import { Badge, Button, ButtonLink, Callout, Card, CardHeader, DefList, ErrorState, Field, Input, LoadMore, Mono, PageSkeleton, ProviderChip, Select, SeverityChip, Textarea, cx } from "@/components/ui";
 import { Modal } from "@/components/ui/overlays";
 import { Icon } from "@/components/icons/Icon";
 import { useApp } from "@/context/AppContext";
-import { useQuery } from "@/hooks/useApi";
+import { usePagedQuery, useQuery } from "@/hooks/useApi";
 import { useAction } from "@/hooks/useAction";
 import { can, canOn } from "@/lib/permissions";
 import { accountsApi, findingsApi, type FindingRow } from "@/services/api";
@@ -23,7 +23,7 @@ export function FindingsPage() {
   const params = useSearchParams();
   const router = useRouter();
   const { role, user } = useApp();
-  const { data, loading, error, refetch } = useQuery(["findings"], () => findingsApi.list());
+  const { data, loading, error, refetch, loadMore, loadingMore } = usePagedQuery(["findings"], (page, size) => findingsApi.list(page, size));
   const accounts = useQuery(["accounts"], () => accountsApi.list());
   const [f, setF] = useState({ severity: params.get("severity") ?? "", status: params.get("status") ?? (params.toString() ? "" : "open"), provider: params.get("provider") ?? "", account: params.get("account") ?? "", assignee: params.get("assignee") ?? "", overdue: params.get("overdue") === "1" });
   const [q, setQ] = useState(params.get("q") ?? "");
@@ -68,9 +68,9 @@ export function FindingsPage() {
           <Button size="sm" variant={f.overdue ? "subtle" : "secondary"} icon="clock" onClick={() => setF((x) => ({ ...x, overdue: !x.overdue }))} aria-pressed={f.overdue}>Overdue only</Button>
           {Object.values(f).some(Boolean) && <Button size="sm" variant="ghost" icon="x" onClick={() => setF({ severity: "", status: "", provider: "", account: "", assignee: "", overdue: false })}>Clear filters</Button>}
         </>} />
-      {error ? <ErrorState message={error.message} onRetry={refetch} /> : (
+      {error && !data ? <ErrorState message={error.message} onRetry={refetch} /> : (
         <Card>
-          <DataTable caption="Findings" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading} rowHref={(r) => `/findings/${r.id}`} searchPlaceholder="Search findings, resources, checks" searchValue={q} onSearchChange={setQ}
+          <DataTable caption="Findings" data={rows} columns={cols} getRowId={(r) => r.id} loading={loading && !data} rowHref={(r) => `/findings/${r.id}`} searchPlaceholder="Search findings, resources, checks" searchValue={q} onSearchChange={setQ}
             initialSort={[{ id: "severity", desc: false }]} hiddenColumns={["firstSeen", "checkId"]}
             toolbar={<>
               <FilterSelect label="Severity" value={f.severity} onChange={set("severity")} options={[{ value: "critical", label: "Critical" }, { value: "high", label: "High" }, { value: "medium", label: "Medium" }, { value: "low", label: "Low" }]} />
@@ -86,6 +86,7 @@ export function FindingsPage() {
             selectable
             csv={{ fileName: `findings-${isoDay()}.csv`, headers: ["Finding", "Check", "Title", "Severity", "Status", "Provider", "Account", "Resource", "Resource type", "Assignee", "First seen", "Due", "Overdue", "Resolved"], row: (r) => [r.id, r.checkId, r.checkTitle, r.severity, r.status, r.provider.toUpperCase(), r.accountName, r.resourceId, r.resourceType, r.assigneeName ?? "", r.firstSeen, r.open ? r.due : "", r.overdue ? "yes" : "no", r.resolvedAt ?? ""] }}
             totals={{ label: "Showing", cells: { severity: (rs) => `${rs.filter((r) => r.severity === "critical").length} C · ${rs.filter((r) => r.severity === "high").length} H`, due: (rs) => `${rs.filter((r) => r.overdue).length} overdue` } }} />
+          <LoadMore shown={data?.data.length ?? 0} total={data?.meta.total ?? 0} loading={loadingMore} onClick={loadMore} />
         </Card>
       )}
       <AssignModal rows={assignOpen} onClose={() => setAssignOpen(null)} />
@@ -121,7 +122,7 @@ export function FindingDetailPage({ id }: { id: string }) {
   const [excOpen, setExcOpen] = useState(false);
   const [due, setDue] = useState("");
   const d = data?.data;
-  if (loading && !d) return <PageSkeleton />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const f = d.finding;

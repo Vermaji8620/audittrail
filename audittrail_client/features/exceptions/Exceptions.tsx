@@ -58,7 +58,7 @@ export function ExceptionDetailPage({ id }: { id: string }) {
   const [decision, setDecision] = useState<"approved" | "rejected" | null>(null);
   const { run, pending } = useAction();
   const d = data?.data;
-  if (loading && !d) return <PageSkeleton />;
+  if (loading && !d) return <PageSkeleton variant="detail" />;
   if (error) return <ErrorState message={error.message} onRetry={refetch} />;
   if (!d) return null;
   const e = d.exception;
