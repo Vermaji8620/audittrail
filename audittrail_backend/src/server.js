@@ -476,7 +476,38 @@ app.get('/v1/findings/:id',async(q,r)=>{
 });
 registerWorkflows(app,visibleFindings);
 registerEvidence(app);
-app.get('/v1/checks',async(q,r)=>{if(!can(q.ctx.role,'checks.view'))return deny(r);const providers=new Set((await findMany('accounts',tenantFilter(q))).map(a=>a.provider));r.json(list(CHECKS.map(c=>({...c,enabled:true,applicable:providers.has(c.provider),passRate:null,failing:0,evaluated:0,controls:CONTROLS.filter(x=>x.checkIds.includes(c.id)).length}))));});
+app.get('/v1/checks',async(q,r)=>{
+  if(!can(q.ctx.role,'checks.view'))return deny(r);
+  const [accounts,resources,findings,exceptions,organization]=await Promise.all([
+    findMany('accounts',tenantFilter(q)),
+    findMany('resources',tenantFilter(q)),
+    findMany('findings',tenantFilter(q)),
+    findMany('exceptions',tenantFilter(q)),
+    findOne('organizations',{id:q.ctx.tenantId}),
+  ]);
+  const providers=new Set(accounts.map(a=>a.provider));
+  const frameworks=new Set(organization?.frameworks||[]);
+  const nowMs=Date.now();
+  r.json(list(CHECKS.map(c=>{
+    const applicableAccounts=accounts.filter(a=>a.provider===c.provider);
+    const accountIds=new Set(applicableAccounts.map(a=>a.id));
+    const evaluated=resources.filter(resource=>accountIds.has(resource.accountId)&&resource.type===c.resourceType&&Date.parse(resource.firstSeen)<=nowMs).length;
+    const failingResources=new Set(findings.filter(f=>{
+      if(f.checkId!==c.id||!accountIds.has(f.accountId)||Date.parse(f.firstSeen)>nowMs)return false;
+      return !['resolved','risk_accepted'].includes(effectiveFinding(f,exceptions).status);
+    }).map(f=>f.resourceId));
+    const failing=Math.min(evaluated,failingResources.size);
+    return {
+      ...c,
+      enabled:true,
+      applicable:providers.has(c.provider),
+      passRate:evaluated?Math.round(((evaluated-failing)/evaluated)*1000)/10:null,
+      failing,
+      evaluated,
+      controls:CONTROLS.filter(control=>frameworks.has(control.framework)&&control.checkIds.includes(c.id)).length,
+    };
+  })));
+});
 app.get('/v1/frameworks',async(q,r)=>{if(!can(q.ctx.role,'frameworks.view'))return deny(r);const org=await findOne('organizations',{id:q.ctx.tenantId});const allowed=new Set(org?.frameworks||[]);r.json(list(FRAMEWORKS.filter(f=>allowed.has(f.key))));});
 app.get('/v1/dashboard',async(q,r)=>{
   if(!can(q.ctx.role,'dashboard.view'))return deny(r);

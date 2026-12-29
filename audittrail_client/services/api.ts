@@ -321,7 +321,24 @@ export const remediationApi = {
 
 export const checksApi = {
   /** GET /v1/checks */
-  list: () => httpRequest<ApiList<Check & { enabled: boolean; applicable: boolean; passRate: number | null; failing: number; evaluated: number; controls: number }>>("GET", "/v1/checks"),
+  list: () => request("GET", "/v1/checks", () => {
+    const c = ctx(); need(c, "checks.view");
+    const providers = new Set(c.db.accounts.filter((a) => a.tenantId === c.tenantId).map((a) => a.provider));
+    const tenant = c.db.tenants.find((t) => t.id === c.tenantId)!;
+    const disabled = new Set(c.db.disabledChecks[c.tenantId] ?? []);
+    return list(c.db.checks.map((check) => {
+      const passRate = E.checkPassRate(c.db, c.tenantId, check.id, Date.now());
+      return {
+        ...check,
+        enabled: !disabled.has(check.id),
+        applicable: providers.has(check.provider),
+        passRate: passRate.pct,
+        failing: passRate.failing,
+        evaluated: passRate.evaluated,
+        controls: E.controlsForCheck(c.db, check.id).filter((control) => tenant.frameworks.includes(control.framework)).length,
+      };
+    }));
+  }),
   /** GET /v1/checks/:id */
   get: (id: string) => request("GET", `/v1/checks/${id}`, () => {
     const c = ctx(); need(c, "frameworks.view");
